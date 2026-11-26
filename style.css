@@ -4771,3 +4771,54 @@ html.lite .announce-bar { box-shadow: none; }
 html.lite .sponsor-modal-box { box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18); }
 html.lite .file-card { content-visibility: auto; }
 
+
+/* ============================================
+   关于页面 · 赞助名单
+   ============================================ */
+.sponsor-wall-page {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+    gap: 10px;
+    margin-top: 12px;
+}
+.sponsor-wall-card {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 12px;
+    border: 1px solid #ececec;
+    border-radius: 10px;
+    background: #fff;
+}
+.sponsor-wall-avatar {
+    flex: 0 0 auto;
+    width: 30px;
+    height: 30px;
+    border-radius: 50%;
+    background: #f2f2f2;
+    color: #666;
+    font-size: 0.82rem;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+.sponsor-wall-main {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    line-height: 1.35;
+}
+.sponsor-wall-name {
+    font-size: 0.86rem;
+    font-weight: 600;
+    color: #111;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.sponsor-wall-amount { font-size: 0.74rem; color: #888; }
+.sponsor-wall-empty { grid-column: 1 / -1; font-size: 0.85rem; color: #999; padding: 4px 0; }
+body.dark-mode .sponsor-wall-card { background: #1c1c1c; border-color: #333; }
+body.dark-mode .sponsor-wall-avatar { background: #2a2a2a; color: #bbb; }
+body.dark-mode .sponsor-wall-name { color: #eee; }
+body.dark-mode .sponsor-wall-amount { color: #999; }

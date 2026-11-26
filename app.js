@@ -1,7 +1,7 @@
 (function() {
             'use strict';
             // summary: 控制台打个版本号，出问题先看线上是不是最新版
-            console.info('%c[sfs] 前端版本 20261114-direct1', 'color:#888');
+            console.info('%c[sfs] 前端版本 20261126-wall1', 'color:#888');
 
             let files = [];
             let blueprints = [];
@@ -1563,11 +1563,11 @@
                 intro: '站里的模组都是业余时间挑、翻、打包的，全部免费提供。觉得这里省了时间，可以扫码支持一下，金额随意。',
                 tiers: [
                     { amount: 0.01, title: '一分钱' },
-                    { amount: 0.1, title: '一毛' },
                     { amount: 0.5, title: '五毛' },
                     { amount: 1, title: '一块' },
-                    { amount: 2, title: '两块' },
-                    { amount: 5, title: '五块' }
+                    { amount: 5, title: '五块' },
+                    { amount: 7.8, title: '七块八' },
+                    { amount: 10, title: '十块' }
                 ],
                 tierNote: '扫码后自己填金额，多少都是心意。',
                 links: [],
@@ -1609,7 +1609,7 @@
                 const wall = Array.isArray(cfg.wall) ? cfg.wall : [];
 
                 // summary: 金额都很小的档位用六宫格排，别整成一长串卡片
-                const compactTiers = tiers.length > 0 && tiers.every(t => Number(t.amount) < 10);
+                const compactTiers = tiers.length > 0 && tiers.every(t => Number(t.amount) <= 10);
                 const tiersHtml = !tiers.length ? '' : (compactTiers
                     ? `<div class="sponsor-tiers chips">${tiers.map(t => `
                         <div class="sponsor-chip"><b>¥${escapeHtml(t.amount)}</b><span>${escapeHtml(t.title || '')}</span></div>`).join('')}</div>`
@@ -1667,16 +1667,50 @@
             }
 
             function loadSponsor() {
-                fetch('data/sponsor.json?v=20261106-qr2', { cache: 'no-cache' })
+                fetch('data/sponsor.json?v=20261126-wall1', { cache: 'no-cache' })
                     .then(r => r.ok ? r.json() : null)
                     .then(data => {
-                        if (!data || data.enabled === false) return;
+                        if (!data) return;
+                        // 赞助名单和赞助开关无关，先渲染
+                        renderSponsorWall(data);
+                        if (data.enabled === false) return;
                         sponsorData = data;
                         try { localStorage.setItem(SPONSOR_CACHE_KEY, JSON.stringify(data)); } catch (e) {}
                         // 窗口开着就顺手刷新一下内容
                         if (document.getElementById('sponsorModalOverlay').classList.contains('active')) renderSponsor();
                     })
                     .catch(function () {});
+            }
+
+            // 关于页面的赞助名单，数据取自 sponsor.json 的 wall
+            function renderSponsorWall(cfg) {
+                const box = document.getElementById('sponsorWallList');
+                if (!box) return;
+                const list = Array.isArray(cfg && cfg.wall) ? cfg.wall.filter(w => w && w.name) : [];
+                if (!list.length) {
+                    box.innerHTML = '<div class="sponsor-wall-empty">'
+                        + escapeHtml((cfg && cfg.wallEmptyText) || '还没有赞助者，你可以是第一个。')
+                        + '</div>';
+                    return;
+                }
+                const card = function (name, meta, initial) {
+                    return '<div class="sponsor-wall-card">'
+                        + '<span class="sponsor-wall-avatar">' + escapeHtml(initial || String(name).slice(0, 1)) + '</span>'
+                        + '<span class="sponsor-wall-main">'
+                        + '<span class="sponsor-wall-name">' + escapeHtml(name) + '</span>'
+                        + (meta ? '<span class="sponsor-wall-amount">' + escapeHtml(meta) + '</span>' : '')
+                        + '</span></div>';
+                };
+                const named = list.filter(w => !w.anonymous);
+                const anon = list.filter(w => w.anonymous);
+                let html = named.map(function (w) {
+                    const money = (w.amount === null || w.amount === undefined || w.amount === '') ? '' : '¥' + w.amount;
+                    const meta = [money, w.date].filter(Boolean).join(' · ');
+                    return card(w.name, meta);
+                }).join('');
+                // 匿名合并成一张，别让墙上全是「匿名」
+                if (anon.length) html += card('匿名赞助者', anon.length > 1 ? '× ' + anon.length : '', '匿');
+                box.innerHTML = html;
             }
 
             function openSponsorModal() {

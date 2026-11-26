@@ -8,10 +8,6 @@
       "title": "一分钱"
     },
     {
-      "amount": 0.1,
-      "title": "一毛"
-    },
-    {
       "amount": 0.5,
       "title": "五毛"
     },
@@ -20,12 +16,16 @@
       "title": "一块"
     },
     {
-      "amount": 2,
-      "title": "两块"
-    },
-    {
       "amount": 5,
       "title": "五块"
+    },
+    {
+      "amount": 7.8,
+      "title": "七块八"
+    },
+    {
+      "amount": 10,
+      "title": "十块"
     }
   ],
   "tierNote": "扫码后自己填金额，多少都是心意。",
@@ -36,7 +36,101 @@
       "img": "/sponsor-qr-v2.png"
     }
   ],
-  "wall": [],
+  "wall": [
+    {
+      "name": "メ_CAP 彡"
+    },
+    {
+      "name": "如风"
+    },
+    {
+      "name": "哈吉"
+    },
+    {
+      "name": "ЖAnnigilyatsiya_∑+++"
+    },
+    {
+      "name": "zwxq"
+    },
+    {
+      "name": "爱连"
+    },
+    {
+      "name": "品味人生"
+    },
+    {
+      "name": "小瑜研"
+    },
+    {
+      "name": "清风明月"
+    },
+    {
+      "name": "带派"
+    },
+    {
+      "name": "大橙子"
+    },
+    {
+      "name": "PCHT"
+    },
+    {
+      "name": "PapChet"
+    },
+    {
+      "name": "PS21_"
+    },
+    {
+      "name": "一博巴巴"
+    },
+    {
+      "name": "米格"
+    },
+    {
+      "name": "梓雲"
+    },
+    {
+      "name": "忧时愁"
+    },
+    {
+      "name": "会游泳的鸟"
+    },
+    {
+      "name": "555"
+    },
+    {
+      "name": "NGC6050"
+    },
+    {
+      "name": "秋禾念"
+    },
+    {
+      "name": "Hey"
+    },
+    {
+      "name": "匿名",
+      "anonymous": true
+    },
+    {
+      "name": "匿名",
+      "anonymous": true
+    },
+    {
+      "name": "匿名",
+      "anonymous": true
+    },
+    {
+      "name": "匿名",
+      "anonymous": true
+    },
+    {
+      "name": "匿名",
+      "anonymous": true
+    },
+    {
+      "name": "匿名",
+      "anonymous": true
+    }
+  ],
   "wallEmptyText": "还没有赞助者，你可以是第一个。",
   "note": "目前仅支持微信扫码。赞助完全自愿，不影响任何下载与更新。"
 }
