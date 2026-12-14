@@ -1,7 +1,7 @@
 (function() {
             'use strict';
             // summary: 控制台打个版本号，出问题先看线上是不是最新版
-            console.info('%c[sfs] 前端版本 20261126-wall1', 'color:#888');
+            console.info('%c[sfs] 前端版本 20261215-1', 'color:#888');
 
             let files = [];
             let blueprints = [];
@@ -42,50 +42,16 @@
             function svgIcon(name) {
                 return `<svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${uiIconPaths[name] || uiIconPaths.file}</svg>`;
             }
-            /* ---------- 分类分组：严格两类（涂装包 / 自定义部件） ----------
-               说明：数据层仍保留 engine/function/entertain/skin 等细分 category，
-               这里只做「大类 -> 细分」的映射，因此细分信息不会丢失，后续想重新暴露很方便。 */
-            const CATEGORY_GROUPS = {
-                all: {
-                    key: 'all',
-                    label: '全部',
-                    eyebrow: 'ALL MODS',
-                    title: '全部模组',
-                    desc: '站内全部汉化模组，包含涂装包与自定义部件。',
-                    icon: '<rect x="3" y="3" width="7" height="7" rx="1.6"/><rect x="14" y="3" width="7" height="7" rx="1.6"/><rect x="3" y="14" width="7" height="7" rx="1.6"/><rect x="14" y="14" width="7" height="7" rx="1.6"/>',
-                    match: function() { return true; }
-                },
-                skin: {
-                    key: 'skin',
-                    label: '涂装包',
-                    eyebrow: 'TEXTURE PACKS',
-                    title: '涂装包',
-                    desc: '替换火箭与部件外观的涂装、国旗与标志贴图，放入 Textures Packs/ 目录使用。',
-                    icon: '<path d="M12 3a9 9 0 1 0 0 18 2 2 0 0 0 2-2 2 2 0 0 1 2-2h1a4 4 0 0 0 4-4 9 9 0 0 0-9-10Z"/><circle cx="7.5" cy="11.5" r="1.1"/><circle cx="11" cy="7.5" r="1.1"/><circle cx="15.5" cy="9" r="1.1"/>',
-                    match: function(c) { return c === 'skin'; }
-                },
-                parts: {
-                    key: 'parts',
-                    label: '自定义部件',
-                    eyebrow: 'CUSTOM PARTS',
-                    title: '自定义部件',
-                    desc: '新增发动机、功能性部件与娱乐性部件，放入 Parts/ 目录使用。',
-                    icon: '<path d="m21 8-9 5-9-5 9-5 9 5Z"/><path d="m3 8 9 5 9-5M12 13v9"/>',
-                    match: function(c) { return c === 'engine' || c === 'function' || c === 'entertain'; }
-                }
-            };
             const CATEGORY_ORDER = ['all', 'skin', 'parts'];
-
-            function getCategoryGroup(key) {
-                return CATEGORY_GROUPS[key] || CATEGORY_GROUPS.all;
-            }
             function fileMatchesCategory(file, key) {
-                if (!file) return false;
-                return getCategoryGroup(key).match(String(file.category || '').toLowerCase());
+                if (key === 'all') return true;
+                const category = String(file.category || '').toLowerCase();
+                return key === 'skin' ? category === 'skin' : ['engine', 'function', 'entertain'].includes(category);
             }
 
             let currentCategory = 'all';
-            let searchKeyword = '';
+            let searchKeyword = new URLSearchParams(location.search).get('q') || '';
+            let catalogReady = false;
             let currentSort = 'default'; // default | date
             let viewerImages = [];
             let viewerIndex = 0;
@@ -151,7 +117,8 @@
             const DL_HISTORY_KEY = 'sfs_dl_history';
             let dlHistory = [];
             try {
-                dlHistory = JSON.parse(localStorage.getItem(DL_HISTORY_KEY)) || [];
+                const savedHistory = JSON.parse(localStorage.getItem(DL_HISTORY_KEY));
+                if (Array.isArray(savedHistory)) dlHistory = savedHistory.filter(item => item && item.name);
             } catch (e) {
                 dlHistory = [];
             }
@@ -184,14 +151,16 @@
                 img._imgTimer = setTimeout(function() {
                     img._imgTimer = null;
                     // 已成功加载则跳过
-                    if (img.complete && img.naturalWidth > 0) return;
+                    if (!img.isConnected || (img.complete && img.naturalWidth > 0)) return;
                     window.handleImgError(img);
                 }, IMG_TIMEOUT_MS);
             }
 
-            function armAllImgTimeouts() {
-                document.querySelectorAll('.lazy-img').forEach(function(img) {
-                    if (img.src && !img.complete) armImgTimeout(img);
+            // 重新筛选时及时释放旧节点，防止滚出视口的图片被观察器一直持有。
+            function releaseImages(root) {
+                root.querySelectorAll('img.lazy-img').forEach(img => {
+                    if (imgObserver) imgObserver.unobserve(img);
+                    clearTimeout(img._imgTimer);
                 });
             }
 
@@ -199,6 +168,12 @@
             function showImgPlaceholder(img) {
                 const wrap = img.parentElement;
                 if (!wrap) return;
+                // 详情页封面与标题共用容器，画廊里还可能有其他可用图片。
+                if (!wrap.matches('.card-image-wrap, .sug-img-wrap')) {
+                    img.hidden = true;
+                    img.style.display = 'none';
+                    return;
+                }
                 wrap.classList.add('card-image-placeholder');
                 const icon = img.dataset.icon || 'file';
                 wrap.innerHTML = `
@@ -210,7 +185,13 @@
             }
 
             window.handleImgError = function(img) {
+                clearTimeout(img._imgTimer);
                 img.onerror = null;
+                if (!img.isConnected) return;
+                if (!img.classList.contains('lazy-img')) {
+                    img.style.display = 'none';
+                    return;
+                }
 
                 // 尝试CDN镜像回退
                 const currentSrc = img.src || '';
@@ -242,20 +223,10 @@
             };
 
             /* ---------- 图片加载完成移除骨架屏 ---------- */
-            window.openQQGroup = function(uin) {
-                var isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
-                if (isMobile) {
-                    window.location.href = 'mqqapi://card/show_pslcard?src_type=internal&version=1&uin=' + uin + '&card_type=group&source=qrcode';
-                } else {
-                    try {
-                        navigator.clipboard.writeText(uin);
-                    } catch(e) {}
-                    alert('群号 ' + uin + ' 已复制到剪贴板，请在QQ中搜索添加');
-                }
-            };
             window.handleImgLoad = function(img) {
                 if (img._imgTimer) { clearTimeout(img._imgTimer); img._imgTimer = null; }
-                var wrap = img.closest('.card-image-wrap');
+                img.classList.add('loaded');
+                const wrap = img.closest('.card-image-wrap');
                 if (wrap) {
                     wrap.style.setProperty('--shimmer-done', '1');
                     wrap.classList.add('img-loaded');
@@ -266,7 +237,7 @@
             // summary: 弹窗全关掉后解除整页锁定
             function checkAndRemoveModalOpen() {
                 const anyActive = document.querySelector(
-                    '.modal-overlay.active, .img-viewer-overlay.active, .mod-detail-overlay.active, .sponsor-modal-overlay.active, .dl-history-overlay.active, .blueprint-dependency-overlay.active, .settings-panel.active, .settings-panel-overlay.active, .announce-panel.active, .announce-panel-overlay.active'
+                    '.img-viewer-overlay.active, .mod-detail-overlay.active, .sponsor-modal-overlay.active, .dl-history-overlay.active, .blueprint-dependency-overlay.active, .settings-panel.active, .settings-panel-overlay.active, .announce-panel.active, .announce-panel-overlay.active'
                 );
                 if (!anyActive) document.body.classList.remove('modal-open');
             }
@@ -275,7 +246,7 @@
             function clearStuckModalOpen() {
                 if (!document.body.classList.contains('modal-open')) return;
                 const active = document.querySelector(
-                    '.modal-overlay.active, .img-viewer-overlay.active, .mod-detail-overlay.active, .sponsor-modal-overlay.active, .dl-history-overlay.active, .blueprint-dependency-overlay.active, .settings-panel.active, .announce-panel.active'
+                    '.img-viewer-overlay.active, .mod-detail-overlay.active, .sponsor-modal-overlay.active, .dl-history-overlay.active, .blueprint-dependency-overlay.active, .settings-panel.active, .announce-panel.active'
                 );
                 if (!active) document.body.classList.remove('modal-open');
             }
@@ -286,53 +257,47 @@
             window.addEventListener('load', function () { setTimeout(clearStuckModalOpen, 1500); });
 
             /* ---------- 图片懒加载 ---------- */
-            let imgObserver;
-            if ('IntersectionObserver' in window) {
-                imgObserver = new IntersectionObserver((entries, obs) => {
+            let lazyLoad = true;
+            function loadImage(img) {
+                if (!img.isConnected || !img.dataset.src) return;
+                img.decoding = 'async';
+                img.loading = 'eager';
+                img.src = img.dataset.src;
+                img.removeAttribute('data-src');
+                armImgTimeout(img);
+            }
+            const imgObserver = 'IntersectionObserver' in window
+                ? new IntersectionObserver((entries, observer) => {
                     entries.forEach(entry => {
-                        if (entry.isIntersecting) {
-                            const img = entry.target;
-                            const src = img.dataset.src;
-                            if (src) {
-                                img.decoding = 'async';
-                                img.src = src;
-                                armImgTimeout(img);
-                                const markLoaded = function() {
-                                    if (img.naturalWidth > 0) {
-                                        img.classList.add('loaded');
-                                        window.handleImgLoad(img);
-                                    }
-                                };
-                                if (img.complete) markLoaded();
-                                else img.addEventListener('load', markLoaded, { once: true });
-                                img.removeAttribute('data-src');
-                            }
-                            obs.unobserve(img);
-                        }
+                        if (!entry.isIntersecting) return;
+                        observer.unobserve(entry.target);
+                        loadImage(entry.target);
                     });
-                }, { rootMargin: '240px 0px', threshold: 0.01 });
-            } else {
-                imgObserver = null;
-            }
+                }, { rootMargin: '240px 0px' })
+                : null;
 
-            function observeLazyImages() {
-                if (!imgObserver) {
-                    document.querySelectorAll('img[data-src]').forEach(img => {
-                        img.src = img.dataset.src;
-                        img.loading = 'lazy';
-                        img.classList.add('loaded');
-                        img.removeAttribute('data-src');
-                    });
-                    return;
+            function observeLazyImages(root) {
+                root.querySelectorAll('img.lazy-img').forEach(img => {
+                    if (!img.dataset.src) {
+                        if (!img.complete && !img._imgTimer) armImgTimeout(img);
+                    } else if (lazyLoad && imgObserver) {
+                        imgObserver.observe(img);
+                    } else {
+                        loadImage(img);
+                    }
+                });
+            }
+            window.addEventListener('sfs-lazy-load', event => {
+                const wasLazy = lazyLoad;
+                lazyLoad = event.detail;
+                if (wasLazy && !lazyLoad) {
+                    if (imgObserver) imgObserver.disconnect();
+                    observeLazyImages(document);
                 }
-                document.querySelectorAll('img[data-src]').forEach(img => imgObserver.observe(img));
-            }
+            });
 
-            /* ---------- 下载方式与 Android 安装助手 ---------- */
+            /* ---------- 下载方式 ---------- */
             const SITE_SETTINGS_KEY = 'sfs_site_settings';
-            const INSTALLER_SCHEME = 'sfsmodinstaller://install';
-            // 2026-11-14 起取消直链域名白名单：数据里的直链换成 alist.nasyt.top，
-            // 旧白名单（nasyt.dpdns.org / 两个 IP）全部判否，导致每条都退回蓝奏云。
             let downloadNavigationLockedUntil = 0;
 
             /* ---------- 蓝奏云提取码（2026-10-04 起） ----------
@@ -377,8 +342,7 @@
                 if (!pwd) return false;
                 try {
                     if (navigator.clipboard && window.isSecureContext) {
-                        navigator.clipboard.writeText(pwd);
-                        return true;
+                        return navigator.clipboard.writeText(pwd).then(() => true, () => false);
                     }
                 } catch (e) {}
                 // 回退：临时 textarea + execCommand，兼容非 https 环境。
@@ -408,17 +372,19 @@
                     + `<code class="pwd-badge-value" data-pwd="${escapeHtml(pwd)}">${escapeHtml(pwd)}</code>`
                     + `<button type="button" class="pwd-badge-copy" data-copy-pwd="${escapeHtml(pwd)}" `
                     + `onclick="event.stopPropagation(); return copyPwdToClipboard('${escapeHtml(pwd)}')">复制</button>`
-                    + `<span class="pwd-badge-hint">蓝奏云下载需输入，点此可复制</span>`
+                    + (compact ? '' : '<span class="pwd-badge-hint">蓝奏云下载时使用</span>')
                     + `</div>`;
             }
             window.copyPwdToClipboard = function(pwd) {
-                const ok = copyLanzouPwd(pwd);
-                toast(ok ? '提取码已复制，去蓝奏云页面粘贴即可' : '复制失败，请手动输入提取码');
+                Promise.resolve(copyLanzouPwd(pwd)).then(ok => {
+                    toast(ok ? '提取码已复制，去蓝奏云页面粘贴即可' : '复制失败，请手动输入提取码');
+                });
                 return false;
             };
 
+            let selectedDownloadMode;
             function getDownloadMode() {
-                // 'auto'（自动安装）尚未完成、按钮已禁用，这里把历史遗留的 'auto' 也当作 'direct'。
+                if (selectedDownloadMode) return selectedDownloadMode;
                 try {
                     const saved = JSON.parse(localStorage.getItem(SITE_SETTINGS_KEY) || '{}');
                     if (['direct', 'lanzou'].includes(saved.downloadMode)) return saved.downloadMode;
@@ -430,17 +396,17 @@
             }
 
             // summary: 直链放行任意 http/https 地址，不再限制域名
-            function isAllowedInstallerSource(parsed) {
+            function isAllowedDownloadSource(parsed) {
                 return parsed.protocol === 'http:' || parsed.protocol === 'https:';
             }
 
-            function getAutoInstallPayload(file) {
+            function getDirectDownload(file) {
                 const installType = String(file && file.installType || '').toLowerCase();
                 const installUrl = String(file && file.installUrl || '').trim();
                 const sha256 = String(file && file.sha256 || '').trim();
                 if (!file || !file.name || !installUrl || !['parts', 'textures'].includes(installType)) return null;
                 try {
-                    if (!isAllowedInstallerSource(new URL(installUrl))) return null;
+                    if (!isAllowedDownloadSource(new URL(installUrl))) return null;
                 } catch (e) {
                     return null;
                 }
@@ -448,26 +414,8 @@
                 return { installType, installUrl, sha256 };
             }
 
-            function buildInstallerUrl(file, payload) {
-                const params = new URLSearchParams({
-                    name: String(file.name).slice(0, 120),
-                    url: payload.installUrl,
-                    type: payload.installType
-                });
-                if (payload.sha256) params.set('sha256', payload.sha256.toLowerCase());
-                return INSTALLER_SCHEME + '?' + params.toString();
-            }
-
-            function isAndroidBrowser() {
-                return /Android/i.test(navigator.userAgent || '');
-            }
-
-            function getDownloadLabel(file, fallbackLabel) {
-                const mode = getDownloadMode();
-                const hasDirectLink = Boolean(getAutoInstallPayload(file));
-                // 'auto'（自动安装）已下线，getDownloadMode() 只可能返回 direct / lanzou。
-                if (mode === 'direct') return hasDirectLink ? '直链下载' : '蓝奏云下载';
-                return '蓝奏云下载';
+            function getDownloadLabel(file) {
+                return getDownloadMode() === 'direct' && getDirectDownload(file) ? '直链下载' : '蓝奏云下载';
             }
 
             function openExternalDownload(url) {
@@ -497,20 +445,18 @@
                 const safe = {
                     id: escapeJs(blueprint.id || blueprint.name || String(index)),
                     name: escapeHtml(blueprint.name || '未命名蓝图'),
-                    desc: escapeHtml(blueprint.desc || '暂无蓝图说明'),
                     size: escapeHtml(blueprint.size || '未知'),
                     date: escapeHtml(blueprint.date || ''),
-                    format: escapeHtml(blueprint.format || '蓝图 ZIP'),
                     tags: Array.isArray(blueprint.tags) ? blueprint.tags : []
                 };
                 const validImages = getValidImages(blueprint);
                 const requirements = getBlueprintRequirements(blueprint);
-                const tagsHtml = safe.tags.map(tag => `<span class="tag">${escapeHtml(tag)}</span>`).join('');
+                const tagsHtml = safe.tags.filter(tag => tag !== '配套蓝图').map(tag => `<span class="tag">${escapeHtml(tag)}</span>`).join('');
                 const requirementHtml = requirements.length
                     ? requirements.map(requirement => `<span class="blueprint-requirement-chip">${svgIcon('box')}需要：${escapeHtml(requirement.name)}</span>`).join('')
                     : `<span class="blueprint-requirement-chip">${svgIcon('info')}无额外模组依赖</span>`;
                 const imageHtml = validImages.length
-                    ? `<div class="card-image-wrap blueprint-image-wrap"><img src="${escapeHtml(validImages[0])}" alt="${safe.name}预览图" class="lazy-img loaded" data-icon="archive" data-mirror-idx="0" loading="eager" decoding="async" onerror="handleImgError(this)" onload="handleImgLoad(this)"></div>`
+                    ? `<div class="card-image-wrap blueprint-image-wrap"><img data-src="${escapeHtml(validImages[0])}" alt="${safe.name}预览图" class="lazy-img" data-icon="archive" data-mirror-idx="0" decoding="async" onerror="handleImgError(this)" onload="handleImgLoad(this)"></div>`
                     : `<div class="card-image-wrap card-image-placeholder blueprint-image-wrap"><div class="card-image-fallback"><span class="fallback-icon">${svgIcon('archive')}</span><span class="fallback-text">暂无预览</span></div></div>`;
 
                 return `
@@ -518,20 +464,16 @@
                         ${imageHtml}
                         <div class="card-body">
                             <div class="card-title">${safe.name}</div>
-                            <div class="card-subtitle"><span class="card-inline-meta">${svgIcon('tag')}类型：${safe.format}</span></div>
-                            <div class="card-tags">${tagsHtml}</div>
-                            <div class="card-desc">${safe.desc}</div>
+                            ${tagsHtml ? '<div class="card-tags">' + tagsHtml + '</div>' : ''}
                             <div class="blueprint-card-requirements">${requirementHtml}</div>
                             <div class="card-meta-boxes">
-                                <div class="meta-box">${svgIcon('box')}<span>大小: ${safe.size}</span></div>
-                                <div class="meta-box">${svgIcon('calendar')}<span>日期: ${safe.date}</span></div>
+                                <div class="meta-box">${svgIcon('box')}<span>${safe.size}</span></div>
+                                <div class="meta-box">${svgIcon('calendar')}<span>${safe.date}</span></div>
                             </div>
-                            ${getPwdBadgeHtml(blueprint)}
+                            ${getPwdBadgeHtml(blueprint, { compact: true })}
                         </div>
                         <div class="card-actions">
-                            <div class="card-actions-secondary"></div>
                             <div class="card-actions-primary">
-                                <button type="button" class="btn btn-detail" onclick="openBlueprintDependency('${safe.id}', event)">${svgIcon('info')}<span>所需模组</span></button>
                                 <button type="button" class="btn btn-download" onclick="openBlueprintDependency('${safe.id}', event)">${svgIcon('download')}<span>下载蓝图</span></button>
                             </div>
                         </div>
@@ -550,7 +492,7 @@
                 }
                 empty.hidden = true;
                 grid.innerHTML = blueprints.map(createBlueprintCard).join('');
-                armAllImgTimeouts();
+                observeLazyImages(grid);
             }
 
             window.openBlueprintDependency = function(id, event) {
@@ -573,6 +515,7 @@
                         : `<div class="blueprint-requirement-row blueprint-requirement-free"><div><strong>无需额外模组</strong><span>可以继续下载并导入蓝图。</span></div></div>`;
                 }
                 const overlay = document.getElementById('blueprintDependencyOverlay');
+                overlay.querySelector('.blueprint-dependency-dialog').scrollTop = 0;
                 overlay.classList.add('active');
                 overlay.setAttribute('aria-hidden', 'false');
                 document.body.classList.add('modal-open');
@@ -596,29 +539,36 @@
                     toast('该蓝图暂未配置下载地址');
                     return;
                 }
+                const pwd = getLanzouPwd(blueprint);
+                if (pwd) copyLanzouPwd(pwd);
                 closeBlueprintDependency();
                 if (openExternalDownload(url)) addDlHistory('蓝图 · ' + (blueprint.name || '未命名蓝图'));
             };
 
             window.openRequiredMod = function(name) {
                 closeBlueprintDependency();
-                const modsNav = document.querySelector('.nav-item[data-page="mods"]');
-                if (modsNav) modsNav.click();
-                const searchInput = document.getElementById('searchInput');
-                if (searchInput) searchInput.value = name;
-                searchKeyword = name;
-                renderFiles();
+                showPage('mods');
+                applyCategory('all', { skipRender: true, skipHash: true });
+                searchInput.value = name;
+                runSearch();
                 window.scrollTo({ top: 0, behavior: 'smooth' });
             };
 
             function updateDownloadLabels() {
                 document.querySelectorAll('[data-download-label]').forEach(label => {
                     const index = Number(label.dataset.downloadLabel);
-                    label.textContent = getDownloadLabel(files[index], label.dataset.manualLabel);
+                    const value = getDownloadLabel(files[index]);
+                    if (label.textContent !== value) label.textContent = value;
+                    const badge = label.closest('.file-card')?.querySelector('.pwd-badge');
+                    if (badge) badge.hidden = value === '直链下载';
                 });
             }
 
-            window.addEventListener('sfs-download-mode-change', updateDownloadLabels);
+            window.addEventListener('sfs-download-mode-change', event => {
+                if (selectedDownloadMode === event.detail) return;
+                selectedDownloadMode = event.detail;
+                updateDownloadLabels();
+            });
 
             /* ---------- 模组依赖关系 ----------
                数据格式（data/data.json）：
@@ -666,6 +616,7 @@
                     window.handleModDownload(index, null, true);
                     return;
                 }
+                overlay.querySelector('.blueprint-dependency-dialog').scrollTop = 0;
                 overlay.classList.add('active');
                 overlay.setAttribute('aria-hidden', 'false');
                 document.body.classList.add('modal-open');
@@ -716,76 +667,27 @@
                 // 同一点击在浏览器、卡片父级或内联事件中重复传播时，只允许第一条路径执行。
                 downloadNavigationLockedUntil = now + 1200;
                 const mode = getDownloadMode();
-                const payload = getAutoInstallPayload(file);
+                const payload = getDirectDownload(file);
                 // 走蓝奏云时先把提取码放进剪贴板：用户跳过去可直接粘贴，
                 // 完全绕开「记住/手打 3 位小写字母」以及连错 3 次锁页 15 分钟的风险。
                 // 必须在 openExternalDownload 之前调用。
                 const pwd = getLanzouPwd(file);
-                let pwdCopied = false;
                 function goLanzou() {
-                    logDownload(index);
-                    if (pwd && !pwdCopied) {
-                        pwdCopied = copyLanzouPwd(pwd);
-                    }
-                    openExternalDownload(file.link);
+                    if (pwd) copyLanzouPwd(pwd);
+                    if (openExternalDownload(file.link)) logDownload(index);
                 }
 
-                if (mode === 'lanzou') {
+                if (mode === 'direct' && payload) {
+                    if (openExternalDownload(payload.installUrl)) logDownload(index);
+                } else {
+                    if (mode === 'direct') toast('此资源未配置直链，已改用蓝奏云下载');
                     goLanzou();
-                    return false;
                 }
-
-                if (mode === 'direct') {
-                    if (payload) {
-                        logDownload(index);
-                        openExternalDownload(payload.installUrl);
-                    } else {
-                        toast('此资源未配置安全直链，已改用蓝奏云下载');
-                        goLanzou();
-                    }
-                    return false;
-                }
-
-                if (!payload) {
-                    toast('此资源未配置安全直链，已改用蓝奏云下载');
-                    goLanzou();
-                    return false;
-                }
-
-                // ↓↓↓ 以下为「自动安装」模式的实现。2026-10-04 该模式尚未完成、
-                // 设置里的按钮已 disabled，getDownloadMode() 也不会再返回 'auto'，
-                // 所以这段目前**不可达**，保留是为了将来启用时不必重写。
-                // auto 模式：非 Android 浏览器无法处理安装助手协议，回落直链下载，保证文件可达。
-                if (!isAndroidBrowser()) {
-                    toast('当前浏览器不支持自动安装，已改用直链下载');
-                    logDownload(index);
-                    openExternalDownload(payload.installUrl);
-                    return false;
-                }
-
-                let appOpened = false;
-                const markOpened = () => { appOpened = true; };
-                window.addEventListener('pagehide', markOpened, { once: true });
-                document.addEventListener('visibilitychange', function onVisibilityChange() {
-                    if (document.visibilityState === 'hidden') appOpened = true;
-                    document.removeEventListener('visibilitychange', onVisibilityChange);
-                });
-                logDownload(index);
-                // 用当前页跳转唤起自定义协议：未安装助手时浏览器会留在本页，
-                // 不再像 window.open 那样弹出一个空白的无标题标签页。
-                location.href = buildInstallerUrl(file, payload);
-                window.setTimeout(() => {
-                    if (!appOpened && document.visibilityState === 'visible') {
-                        toast('未检测到安装助手，请先安装 SFS 汉化模组安装助手，已改用直链下载');
-                        // 定时回调里 window.open 会被浏览器拦截，必须用当前页导航触发下载。
-                        location.href = payload.installUrl;
-                    }
-                }, 1600);
                 return false;
             };
 
             /* ---------- 渲染：主卡片（截图风格） ---------- */
-            function createModCard(file, index) {
+            function createModCard(file, index, position) {
                 const validImages = getValidImages(file);
 
                 const safe = {
@@ -802,7 +704,6 @@
 
                 const tagsHtml = safe.tags.map(tag => `<span class="tag">${escapeHtml(tag)}</span>`).join('');
                 const icon = typeIconNames[safe.type] || typeIconNames.default;
-                const slug = toSlug(file.name || '');
                 // 依赖提示：声明了前置模组且依赖功能开启时，卡片上展示依赖徽章
                 const requirements = getDepsEnabled(file) ? getModRequirements(file) : [];
                 const depsHtml = requirements.length
@@ -811,27 +712,27 @@
 
                 let imageHtml = '';
                 if (validImages.length > 0) {
-                    const enableThumbs = window.matchMedia('(min-width: 641px)').matches;
+                    const enableThumbs = window.matchMedia('(min-width: 769px)').matches;
                     const thumbs = enableThumbs ? validImages.slice(1, 3) : [];
                     const moreCount = enableThumbs && validImages.length > 3 ? validImages.length - 3 : 0;
                     const thumbsHtml = thumbs.length ? `
                         <div class="card-image-gallery" onclick="event.stopPropagation()">
-                            ${thumbs.map((img, i) => `<img data-src="${escapeHtml(img)}" decoding="async" onclick="openImgViewer(${index}, ${i+1})" alt="${escapeHtml(safe.name)}缩略图${i+1}" class="lazy-img" onerror="this.style.display='none'; this.onerror=null;">`).join('')}
+                            ${thumbs.map((img, i) => `<img data-src="${escapeHtml(img)}" decoding="async" role="button" tabindex="0" onclick="openImgViewer(${index}, ${i+1})" alt="${escapeHtml(safe.name)}缩略图${i+1}" class="lazy-img" onerror="this.style.display='none'; this.onerror=null;">`).join('')}
                             ${moreCount ? `<span style="color:#fff;font-size:0.7rem;padding:4px 6px;background:rgba(0,0,0,0.4);border-radius:4px;white-space:nowrap;">+${moreCount}</span>` : ''}
                         </div>
                     ` : '';
                     const eagerCount = window.matchMedia('(max-width: 640px)').matches ? 1 : 3;
-                    const isAboveFold = index < eagerCount;
-                    const fetchPriority = index === 0 ? 'fetchpriority="high"' : '';
+                    const isAboveFold = main.dataset.page === 'mods' && position < eagerCount;
+                    const fetchPriority = position === 0 ? 'fetchpriority="high"' : '';
                     imageHtml = `
-                        <div class="card-image-wrap" onclick="openModDetail(${index})">
+                        <div class="card-image-wrap">
                             <img ${isAboveFold ? 'src' : 'data-src'}="${escapeHtml(validImages[0])}" alt="${safe.name}预览图" class="lazy-img" data-icon="${icon}" data-mirror-idx="0" decoding="async" onerror="handleImgError(this)" onload="handleImgLoad(this)" ${isAboveFold ? `loading="eager" ${fetchPriority}` : 'loading="lazy"'}>
                             ${thumbsHtml}
                         </div>
                     `;
                 } else {
                     imageHtml = `
-                        <div class="card-image-wrap card-image-placeholder" onclick="openModDetail(${index})">
+                        <div class="card-image-wrap card-image-placeholder">
                             <div class="card-image-fallback">
                                 <span class="fallback-icon">${svgIcon(icon)}</span>
                                 <span class="fallback-text">暂无预览</span>
@@ -841,85 +742,54 @@
                 }
 
                 return `
-                    <div class="file-card" onclick="openModDetail(${index})" style="cursor:pointer;">
+                    <article class="file-card" onclick="openModDetail(${index})" style="cursor:pointer;">
                         ${imageHtml}
                         <div class="card-body">
                             <div class="card-title">${safe.name}</div>
                             <div class="card-subtitle">
-                                <span class="card-inline-meta">${svgIcon('user')}作者: ${safe.author}</span>
-                                <span class="card-inline-meta">${svgIcon('tag')}版本: ${safe.version}</span>
+                                ${safe.author === '未知' ? '' : '<span class="card-inline-meta">' + svgIcon('user') + safe.author + '</span>'}
+                                <span class="card-inline-meta">${svgIcon('tag')}${safe.version}</span>
                             </div>
                             <div class="card-tags">${tagsHtml}</div>
                             ${depsHtml}
-                            <div class="card-desc">${safe.desc}</div>
+                            ${safe.desc === safe.name ? '' : '<div class="card-desc">' + safe.desc + '</div>'}
                             <div class="card-meta-boxes">
-                                <div class="meta-box">${svgIcon('box')}<span>大小: ${safe.size}</span></div>
-                                <div class="meta-box">${svgIcon('calendar')}<span>日期: ${safe.date}</span></div>
-                            </div>
-                            ${getPwdBadgeHtml(file)}
-                        </div>
-                        <div class="card-actions">
-                            <div class="card-actions-secondary">
-                                <button class="btn btn-share" aria-label="分享 ${safe.name}" title="分享模组" onclick="event.stopPropagation(); shareModLink(${index})">
-                                    <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M18 16.08c-.76 0-1.44.3-1.96.77L8.91 12.7c.05-.23.09-.46.09-.7s-.04-.47-.09-.7l7.05-4.11c.54.5 1.25.81 2.04.81 1.66 0 3-1.34 3-3s-1.34-3-3-3-3 1.34-3 3c0 .24.04.47.09.7L8.04 9.81C7.5 9.31 6.79 9 6 9c-1.66 0-3 1.34-3 3s1.34 3 3 3c.79 0 1.5-.31 2.04-.81l7.12 4.16c-.05.21-.08.43-.08.65 0 1.61 1.31 2.92 2.92 2.92s2.92-1.31 2.92-2.92-1.31-2.92-2.92-2.92z"/></svg>
-                                </button>
-                            </div>
-                            <div class="card-actions-primary">
-                                <button class="btn btn-detail" onclick="event.stopPropagation(); openModDetail(${index})">${svgIcon('info')}<span>详情</span></button>
-                                <button type="button" class="btn btn-download" onclick="return handleModDownload(${index}, event)">${svgIcon('download')}<span data-download-label="${index}" data-manual-label="蓝奏云下载">${getDownloadLabel(file, '蓝奏云下载')}</span></button>
-                            </div>
-                        </div>
-                    </div>
-                `;
-            }
-
-            /* ---------- 渲染：推荐卡片（无结果） ---------- */
-            function createCompactCard(file, index) {
-                const validImages = getValidImages(file);
-                const safe = {
-                    name: escapeHtml((file.name || '').replace(/<br>/gi, ' ')),
-                    author: escapeHtml((file.author || 'UP').slice(0,6)),
-                    version: escapeHtml(file.version || 'v1.0'),
-                    compat: escapeHtml(file.compat || '1.5.x+'),
-                    link: escapeHtml(file.link || '#'),
-                    type: file.type || 'default'
-                };
-                const icon = typeIconNames[safe.type] || typeIconNames.default;
-                const img = validImages.length > 0
-                    ? `<div class="sug-img-wrap"><img data-src="${escapeHtml(validImages[0])}" data-icon="${icon}" class="lazy-img" alt="${safe.name}预览图" data-mirror-idx="0" onerror="handleImgError(this)" onload="handleImgLoad(this)"></div>`
-                    : `<div class="sug-img-wrap card-image-placeholder"><div class="card-image-fallback"><span class="fallback-icon">${svgIcon(icon)}</span><span class="fallback-text">暂无预览</span></div></div>`;
-                return `
-                    <div class="suggestion-card">
-                        ${img}
-                        <div class="sug-body">
-                            <div class="sug-name">${safe.name}</div>
-                            <div class="sug-meta">
-                                <span class="sug-badge">${safe.version}</span>
-                                <span class="sug-badge">${safe.compat}</span>
-                            </div>
-                            <div class="sug-extra">
-                                <span>作者: ${safe.author}</span>
+                                <div class="meta-box">${svgIcon('box')}<span>${safe.size}</span></div>
+                                <div class="meta-box">${svgIcon('calendar')}<span>${safe.date}</span></div>
                             </div>
                             ${getPwdBadgeHtml(file, { compact: true })}
                         </div>
-                        <button type="button" class="sug-btn" onclick="return handleModDownload(${index}, event)"><span data-download-label="${index}" data-manual-label="蓝奏云下载">${getDownloadLabel(file, '蓝奏云下载')}</span></button>
-                    </div>
+                        <div class="card-actions">
+                            <div class="card-actions-primary">
+                                <button class="btn btn-detail" onclick="event.stopPropagation(); openModDetail(${index})">${svgIcon('info')}<span>详情</span></button>
+                                <button type="button" class="btn btn-download" onclick="return handleModDownload(${index}, event)">${svgIcon('download')}<span data-download-label="${index}">${getDownloadLabel(file)}</span></button>
+                            </div>
+                        </div>
+                    </article>
                 `;
             }
 
             // summary: 只给前 8 张卡片加入场动画，其余直接显示，少一点重绘
-            function applyEnterAnim(container, offset) {
-                const lite = document.documentElement.classList.contains('lite');
-                container.querySelectorAll('.file-card').forEach(function (card, i) {
-                    const idx = offset + i;
-                    if (idx < 8 && !lite) {
-                        card.style.setProperty('--card-enter-delay', (idx * 0.03) + 's');
+            function appendCards(grid, batch, start, lite) {
+                const fragment = document.createElement('template');
+                fragment.innerHTML = batch.map((file, i) => createModCard(file, fileIndexMap.get(file), start + i)).join('');
+                const cards = Array.from(fragment.content.children);
+                cards.forEach((card, i) => {
+                    if (start + i < 8 && !lite) {
+                        card.style.setProperty('--card-enter-delay', ((start + i) * 0.03) + 's');
                     } else {
-                        card.style.setProperty('--card-enter-delay', '0s');
                         card.style.animation = 'none';
                         card.style.opacity = '1';
                     }
                 });
+                if (getDownloadMode() === 'direct') {
+                    cards.forEach((card, i) => {
+                        const badge = card.querySelector('.pwd-badge');
+                        if (badge && getDirectDownload(batch[i])) badge.hidden = true;
+                    });
+                }
+                grid.appendChild(fragment.content);
+                cards.forEach(observeLazyImages);
             }
 
             // summary: 等下一帧再渲染下一批卡片，别让主线程一口气干到底
@@ -931,31 +801,21 @@
             function renderFiles() {
                 const grid = document.getElementById('fileGrid');
                 const noResults = document.getElementById('noResults');
-                const tutorialSection = document.getElementById('tutorialSection');
-                const gridLoading = document.getElementById('gridLoading');
-                gridLoading.classList.add('hidden');
-
-                if (currentCategory === 'tutorial') {
-                    grid.style.display = 'none';
-                    noResults.classList.remove('show');
-                    tutorialSection.style.display = 'block';
-                    document.getElementById('totalCount').textContent = '教程';
-                    return;
-                } else {
-                    tutorialSection.style.display = 'none';
-                }
-
+                if (!catalogReady) return;
+                document.getElementById('gridLoading').classList.add('hidden');
                 noResults.classList.remove('show');
+                releaseImages(noResults);
+                noResults.textContent = '';
                 const rawQuery = searchKeyword.trim();
                 const lowerFilter = rawQuery.toLowerCase();
-                let visibleCount = 0;
+
 
                 /* 标签搜索：#开头则在tags中查找 */
                 const isTagSearch = rawQuery.startsWith('#');
                 const tagQuery = isTagSearch ? rawQuery.slice(1).toLowerCase() : '';
 
-                /* 拼音首字母逐字符匹配（简化版） */
-                function matchPinyinInitials(name, query) {
+                /* 允许搜索词按顺序匹配名称中的不连续字符 */
+                function matchesInOrder(name, query) {
                     if (!query || !name) return false;
                     let qi = 0;
                     for (let ni = 0; ni < name.length && qi < query.length; ni++) {
@@ -966,89 +826,74 @@
                     return qi === query.length;
                 }
 
-                /* 使用 DocumentFragment 批量构建卡片，减少回流 */
-                const cardsHtml = [];
+                const matches = [];
 
                 const sortedFiles = sortFiles(files);
 
-                sortedFiles.forEach((file, sortedIndex) => {
+                sortedFiles.forEach(file => {
                     const matchCategory = fileMatchesCategory(file, currentCategory);
                     let matchSearch = false;
                     if (isTagSearch) {
                         matchSearch = tagQuery && Array.isArray(file.tags) && file.tags.some(t => t.toLowerCase().includes(tagQuery));
                     } else if (lowerFilter) {
                         const searchText = fileSearchIndex.get(file) || '';
-                        matchSearch = searchText.includes(lowerFilter) || matchPinyinInitials(file.name || '', lowerFilter);
+                        matchSearch = searchText.includes(lowerFilter) || matchesInOrder(file.name || '', lowerFilter);
                     } else {
                         matchSearch = true;
                     }
-                    if (matchCategory && matchSearch) {
-                        visibleCount++;
-                        const index = fileIndexMap.get(file);
-                        cardsHtml.push(createModCard(file, index));
-                    }
+                    if (matchCategory && matchSearch) matches.push(file);
                 });
 
-                /* 先渲染一屏，剩下的分帧补上，老手机不会一次性卡住 */
-                renderSeq++;
-                const mySeq = renderSeq;
-                const isLite = document.documentElement.classList.contains('lite');
-                const chunkSize = isLite ? 12 : 24;
-
-                if (cardsHtml.length) {
-                    grid.style.display = 'grid';
-                    grid.innerHTML = cardsHtml.slice(0, chunkSize).join('');
-                    armAllImgTimeouts();
-                    applyEnterAnim(grid, 0);
-                    observeLazyImages();
-
-                    let cursor = chunkSize;
-                    const appendChunk = function () {
-                        if (mySeq !== renderSeq || cursor >= cardsHtml.length) return;
-                        const next = cardsHtml.slice(cursor, cursor + chunkSize);
-                        cursor += chunkSize;
-                        grid.insertAdjacentHTML('beforeend', next.join(''));
-                        armAllImgTimeouts();
-                        applyEnterAnim(grid, cursor - next.length);
-                        observeLazyImages();
-                        scheduleChunk(appendChunk);
-                    };
-                    if (cursor < cardsHtml.length) scheduleChunk(appendChunk);
-                } else {
-                    grid.innerHTML = '';
-                    grid.style.display = 'none';
+                // 分帧生成并插入卡片，每帧只处理新增节点。快速筛选时取消旧批次。
+                const seq = ++renderSeq;
+                const lite = document.documentElement.classList.contains('lite');
+                const chunkSize = lite ? 12 : 24;
+                const visibleCount = matches.length;
+                releaseImages(grid);
+                grid.textContent = '';
+                grid.style.display = visibleCount ? 'grid' : 'none';
+                function renderChunk(start) {
+                    if (seq !== renderSeq || start >= visibleCount) return;
+                    appendCards(grid, matches.slice(start, start + chunkSize), start, lite);
+                    if (start + chunkSize < visibleCount) scheduleChunk(() => renderChunk(start + chunkSize));
                 }
+                renderChunk(0);
 
                 document.getElementById('totalCount').textContent = visibleCount;
 
                 if (visibleCount === 0) {
                     noResults.classList.add('show');
-                    const suggestions = files.filter(f => fileMatchesCategory(f, currentCategory)).slice(0, 5);
-                    noResults.innerHTML = `
-                        <div style="text-align:center;margin-bottom:30px;">
-                            <div class="no-results-icon">${svgIcon('search')}</div>
-                            <div style="font-size:1.2rem;color:#111;font-weight:700;">没有找到匹配的文件</div>
-                            <div style="color:#666;margin-top:8px;">请尝试其他关键词，或浏览以下热门推荐</div>
-                        </div>
-                        <div class="suggestion-grid">
-                            ${suggestions.map(file => createCompactCard(file, files.indexOf(file))).join('')}
-                        </div>
-                    `;
+                    noResults.innerHTML = '<h2>没有找到匹配的模组</h2><p>换个关键词，或查看全部模组。</p>' +
+                        '<button type="button" class="load-error-retry">清除筛选</button>';
+                    noResults.querySelector('button').addEventListener('click', function() {
+                        searchInput.value = '';
+                        applyCategory('all', { skipRender: true, skipHash: true });
+                        runSearch();
+                        searchInput.focus();
+                    });
                 }
-
-                observeLazyImages();
             }
 
             /* ---------- 事件绑定 ---------- */
-            document.getElementById('searchInput').addEventListener('input', function(e) {
-                searchKeyword = e.target.value;
-                // 输入过程只在用户短暂停顿后重新构建卡片，避免移动端逐字符刷新整张列表。
-                if (searchRenderTimer) clearTimeout(searchRenderTimer);
-                searchRenderTimer = window.setTimeout(function() {
-                    searchRenderTimer = 0;
-                    renderFiles();
-                }, 120);
+            const searchInput = document.getElementById('searchInput');
+            searchInput.value = searchKeyword;
+            function runSearch() {
+                clearTimeout(searchRenderTimer);
+                searchKeyword = searchInput.value;
+                renderFiles();
+                updatePageUrl();
+            }
+            searchInput.addEventListener('input', e => {
+                clearTimeout(searchRenderTimer);
+                if (!e.isComposing) searchRenderTimer = setTimeout(runSearch, 150);
             });
+            searchInput.addEventListener('keydown', e => {
+                if (e.key === 'Enter' && !e.isComposing) {
+                    runSearch();
+                    searchInput.blur();
+                }
+            });
+            document.querySelector('.search-btn').addEventListener('click', runSearch);
 
             /* ---------- 分类导航（涂装包 / 自定义部件） ---------- */
             const categoryNav = document.getElementById('categoryNav');
@@ -1056,61 +901,40 @@
                 ? Array.prototype.slice.call(categoryNav.querySelectorAll('.category-tab'))
                 : [];
 
-            function updateCategoryHead(key) {
-                const group = getCategoryGroup(key);
-                const eyebrowEl = document.getElementById('categoryEyebrow');
-                const titleEl = document.getElementById('categoryTitle');
-                const descEl = document.getElementById('categoryDesc');
-                const iconEl = document.getElementById('categoryHeadIcon');
-                if (eyebrowEl) eyebrowEl.textContent = group.eyebrow;
-                if (titleEl) titleEl.textContent = group.title;
-                if (descEl) descEl.textContent = group.desc;
-                if (iconEl) {
-                    iconEl.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + group.icon + '</svg>';
-                }
+            const main = document.getElementById('main-content');
+            const pageTabs = document.querySelectorAll('.nav-item[data-page]');
+            function updatePageUrl() {
+                const url = new URL(location.href);
+                if (searchKeyword.trim()) url.searchParams.set('q', searchKeyword.trim());
+                else url.searchParams.delete('q');
+                url.hash = main.dataset.page === 'mods' ? (currentCategory === 'all' ? '' : currentCategory) : main.dataset.page;
+                try { history.replaceState(null, '', url); } catch (e) {}
             }
 
-            function isModsPageActive() {
-                const nav = document.querySelector('.nav-item[data-page="mods"]');
-                return !nav || nav.classList.contains('active');
-            }
-
-            /* 分类导航 / 分类页头 仅在「模组」页显示 */
-            function syncCategoryChrome() {
-                const onMods = isModsPageActive();
-                const navEl = document.getElementById('categoryNav');
-                const headEl = document.getElementById('categoryHead');
-                if (navEl) navEl.style.display = onMods ? '' : 'none';
-                if (headEl) headEl.style.display = onMods ? '' : 'none';
-            }
-
-            function ensureModsPage() {
-                const modsNav = document.querySelector('.nav-item[data-page="mods"]');
-                if (modsNav && !modsNav.classList.contains('active')) modsNav.click();
-            }
-
-            /* 分类同步到 URL hash，便于直接分享 / 直达某一分类页 */
-            function updateCategoryHash(key) {
-                try {
-                    const next = (key === 'all') ? '' : '#' + key;
-                    if (window.location.hash !== next) {
-                        window.history.replaceState(null, '', window.location.pathname + window.location.search + next);
-                    }
-                } catch (e) { /* 忽略：部分环境不支持 history */ }
+            function showPage(page) {
+                main.dataset.page = page;
+                pageTabs.forEach(tab => {
+                    const active = tab.dataset.page === page;
+                    tab.classList.toggle('active', active);
+                    if (active) tab.setAttribute('aria-current', 'page');
+                    else tab.removeAttribute('aria-current');
+                });
+                document.getElementById('tutorialSection').style.display = page === 'tutorial' ? 'block' : 'none';
+                document.getElementById('toolsPage').hidden = page !== 'tools';
+                document.getElementById('aboutPage').style.display = page === 'about' ? 'block' : 'none';
+                document.getElementById('blueprintPage').style.display = page === 'blueprints' ? 'block' : 'none';
+                if (page === 'blueprints') loadBlueprints();
             }
 
             function applyCategory(key, options) {
                 const opts = options || {};
-                const group = getCategoryGroup(key);
-                currentCategory = group.key;
+                currentCategory = CATEGORY_ORDER.includes(key) ? key : 'all';
                 categoryTabs.forEach(function(tab) {
-                    const on = tab.dataset.category === group.key;
+                    const on = tab.dataset.category === currentCategory;
                     tab.classList.toggle('active', on);
                     tab.setAttribute('aria-pressed', on ? 'true' : 'false');
                 });
-                updateCategoryHead(group.key);
-                if (!opts.skipHash) updateCategoryHash(group.key);
-                syncCategoryChrome();
+                if (!opts.skipHash) updatePageUrl();
                 if (!opts.skipRender) renderFiles();
             }
 
@@ -1119,42 +943,13 @@
                 tab.addEventListener('click', function(e) {
                     e.preventDefault();
                     const key = this.dataset.category;
-                    ensureModsPage();
                     applyCategory(key);
                 });
             });
 
-            // 排序下拉菜单
-            const sortDropdown = document.getElementById('sortDropdown');
-            const sortToggle = document.getElementById('sortToggle');
-            const sortToggleText = document.getElementById('sortToggleText');
-            if (sortDropdown && sortToggle) {
-                sortToggle.addEventListener('click', function(e) {
-                    e.stopPropagation();
-                    sortDropdown.classList.toggle('open');
-                    this.setAttribute('aria-expanded', sortDropdown.classList.contains('open'));
-                });
-                document.querySelectorAll('.dropdown-item[data-sort]').forEach(item => {
-                    item.addEventListener('click', function(e) {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        document.querySelectorAll('.dropdown-item[data-sort]').forEach(i => i.classList.remove('active'));
-                        this.classList.add('active');
-                        currentSort = this.dataset.sort;
-                        sortToggleText.textContent = this.textContent;
-                        sortDropdown.classList.remove('open');
-                        sortToggle.setAttribute('aria-expanded', 'false');
-                        renderFiles();
-                    });
-                });
-            }
-
-            // 点击空白处收起排序下拉
-            document.addEventListener('click', function() {
-                if (sortDropdown && sortDropdown.classList.contains('open')) {
-                    sortDropdown.classList.remove('open');
-                    if (sortToggle) sortToggle.setAttribute('aria-expanded', 'false');
-                }
+            document.getElementById('sortSelect').addEventListener('change', function() {
+                currentSort = this.value;
+                renderFiles();
             });
 
             document.querySelectorAll('.tutorial-tab').forEach(tab => {
@@ -1166,93 +961,56 @@
                 });
             });
 
-            // 顶部导航栏切换
-            document.querySelectorAll('.nav-item').forEach(item => {
-                item.addEventListener('click', function(e) {
-                    e.preventDefault();
-                    document.querySelectorAll('.nav-item').forEach(i => i.classList.remove('active'));
-                    this.classList.add('active');
-                    const page = this.dataset.page;
-                    const grid = document.getElementById('fileGrid');
-                    const tutorialSection = document.getElementById('tutorialSection');
-                    const aboutPage = document.getElementById('aboutPage');
-                    const blueprintPage = document.getElementById('blueprintPage');
-                    const toolbar = document.querySelector('.toolbar');
-                    const footer = document.querySelector('.footer');
-                    if (page === 'mods') {
-                        grid.style.display = 'grid';
-                        tutorialSection.style.display = 'none';
-                        aboutPage.style.display = 'none';
-                        blueprintPage.style.display = 'none';
-                        if (toolbar) toolbar.style.display = 'flex';
-                        if (footer) footer.style.display = 'grid';
-                    } else if (page === 'blueprints') {
-                        grid.style.display = 'none';
-                        tutorialSection.style.display = 'none';
-                        aboutPage.style.display = 'none';
-                        blueprintPage.style.display = 'block';
-                        if (toolbar) toolbar.style.display = 'none';
-                        if (footer) footer.style.display = 'grid';
-                        renderBlueprints();
-                    } else if (page === 'tutorial') {
-                        grid.style.display = 'none';
-                        tutorialSection.style.display = 'block';
-                        aboutPage.style.display = 'none';
-                        blueprintPage.style.display = 'none';
-                        if (toolbar) toolbar.style.display = 'flex';
-                        if (footer) footer.style.display = 'grid';
-                    } else if (page === 'about') {
-                        grid.style.display = 'none';
-                        tutorialSection.style.display = 'none';
-                        aboutPage.style.display = 'block';
-                        blueprintPage.style.display = 'none';
-                        if (toolbar) toolbar.style.display = 'flex';
-                        if (footer) footer.style.display = 'grid';
-                    }
-                    // 分类导航 / 分类页头 只在「模组」页出现
-                    syncCategoryChrome();
-                });
-            });
+            pageTabs.forEach(tab => tab.addEventListener('click', e => {
+                if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+                e.preventDefault();
+                showPage(tab.dataset.page);
+                updatePageUrl();
+            }));
 
-            /* ---------- 标题作者链接：跳转至关于我们 ---------- */
-            const titleAuthorLink = document.getElementById('titleAuthorLink');
-            if (titleAuthorLink) {
-                titleAuthorLink.addEventListener('click', function(e) {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    const aboutNav = document.querySelector('.nav-item[data-page="about"]');
-                    if (aboutNav) aboutNav.click();
-                });
-            }
-
-            /* ---------- 开屏弹窗（不再提示） ---------- */
-            let entryModalShown = false;
-            const ENTRY_SEEN_KEY = 'sfs_entry_modal_seen';
-            function showModal() {
-                if (entryModalShown || localStorage.getItem('hideEntryModal') === 'true' || sessionStorage.getItem(ENTRY_SEEN_KEY) === 'true') return;
-                const modal = document.getElementById('entryModal');
-                if (!modal) return;
-                // 等弹窗真的要显示时才锁页面，避免这段空窗期整页点不动
-                setTimeout(() => {
-                    modal.classList.add('active');
-                    document.body.classList.add('modal-open');
-                }, 650);
-                entryModalShown = true;
-            }
-
-            window.closeModal = function() {
-                const checkbox = document.getElementById('dontShowAgain');
-                if (checkbox && checkbox.checked) {
-                    localStorage.setItem('hideEntryModal', 'true');
-                }
-                try { sessionStorage.setItem(ENTRY_SEEN_KEY, 'true'); } catch (e) {}
-                document.getElementById('entryModal').classList.remove('active');
-                checkAndRemoveModalOpen();
+            /* 只在本机生成草稿。用户可任选邮箱，也可以仅复制地址。 */
+            const contact = document.getElementById('contact');
+            const contactTopics = {
+                submit: {
+                    hint: document.getElementById('contactHint').textContent,
+                    fields: ['模组名称', '作者', '适用版本', '模组简介', '下载链接', '所需依赖（如有）']
+                },
+                feedback: {
+                    hint: '请说明出问题的页面或模组、设备和版本，以及出现问题的步骤。有截图也可以附上。',
+                    fields: ['页面或模组', '设备与版本', '操作步骤', '遇到的问题']
+                },
+                other: { hint: '欢迎来信交流合作、提出建议或咨询其他事项。', fields: ['咨询内容'] }
             };
+            function selectContactTopic(key) {
+                const topic = contactTopics[key];
+                const selected = contact.querySelector('[data-topic="' + key + '"]');
+                contact.querySelectorAll('[data-topic]').forEach(button => {
+                    button.setAttribute('aria-pressed', String(button === selected));
+                });
+                document.getElementById('contactHint').textContent = topic.hint;
+                const subject = encodeURIComponent('【SFS 汉化模组站】' + selected.textContent);
+                const body = encodeURIComponent(topic.fields.map(field => field + '：').join('\r\n'));
+                contact.querySelectorAll('.mail-row a').forEach(link => {
+                    link.href = 'mailto:' + link.textContent + '?subject=' + subject + '&body=' + body;
+                });
+            }
+            selectContactTopic('submit');
+            contact.querySelectorAll('[data-topic]').forEach(button => button.addEventListener('click', () => {
+                const key = button.dataset.topic;
+                selectContactTopic(key);
+                const hash = key === 'submit' ? '#contact' : '#contact-' + key;
+                try { history.replaceState(null, '', hash); } catch (e) {}
+            }));
+            contact.querySelectorAll('.mail-row button').forEach(button => button.addEventListener('click', async () => {
+                const address = button.previousElementSibling.textContent;
+                try {
+                    await navigator.clipboard.writeText(address);
+                    toast('已复制 ' + address);
+                } catch (e) {
+                    window.prompt('请手动复制邮箱地址', address);
+                }
+            }));
 
-            window.addEventListener('load', function() {
-                showModal();
-            });
             /* ---------- 模组详情 ---------- */
             window.openModDetail = function(index) {
                 const file = files[index];
@@ -1278,7 +1036,7 @@
                     : `<div style="height:100%;background:#f5f5f5;display:flex;align-items:center;justify-content:center;"><div class="card-image-fallback"><span class="fallback-icon">${svgIcon(icon)}</span><span class="fallback-text">暂无预览</span></div></div>`;
 
                 const gallery = validImages.length > 0 ?
-                    `<div class="detail-section"><h4>预览图</h4><div class="mod-detail-gallery">${validImages.map((img,i)=>`<img data-src="${escapeHtml(img)}" alt="${escapeHtml(file.name||'模组')}预览图${i+1}" data-icon="${icon}" class="lazy-img" data-mirror-idx="0" loading="lazy" decoding="async" onclick="openImgViewer(${index},${i})" onerror="handleImgError(this)" onload="handleImgLoad(this)">`).join('')}</div></div>` : '';
+                    `<div class="detail-section"><h4>预览图</h4><div class="mod-detail-gallery">${validImages.map((img,i)=>`<img data-src="${escapeHtml(img)}" alt="${escapeHtml(file.name||'模组')}预览图${i+1}" data-icon="${icon}" class="lazy-img" data-mirror-idx="0" loading="lazy" decoding="async" role="button" tabindex="0" onclick="openImgViewer(${index},${i})" onerror="handleImgError(this)" onload="handleImgLoad(this)">`).join('')}</div></div>` : '';
 
                 // 依赖模组区块：声明了前置模组且依赖功能开启时才显示
                 const detailRequirements = getDepsEnabled(file) ? getModRequirements(file) : [];
@@ -1291,14 +1049,14 @@
                     <div class="mod-detail-header">
                         ${firstImage}
                         <div class="header-overlay">
-                            <h2>${escapeHtml(modName)}</h2>
+                            <h2 id="modDetailTitle">${escapeHtml(modName)}</h2>
                             <div class="header-tags">${tags}</div>
                         </div>
                     </div>
                     <div class="mod-detail-body">
-                        ${getPwdBadgeHtml(file)}
-                        <div class="detail-section"><h4>简介</h3><p>${escapeHtml(file.desc || '暂无描述')}</p></div>
-                        <div class="detail-section"><h4>信息</h3><div class="detail-info-grid">${detailInfoHtml}</div></div>
+                        ${getDownloadLabel(file) === '直链下载' ? '' : getPwdBadgeHtml(file)}
+                        <div class="detail-section"><h4>简介</h4><p>${escapeHtml(file.desc || '暂无描述')}</p></div>
+                        <div class="detail-section"><h4>信息</h4><div class="detail-info-grid">${detailInfoHtml}</div></div>
                         ${depsSection}
                         <div class="detail-section detail-rating">
                             <div class="detail-section-heading">
@@ -1324,14 +1082,15 @@
                         ${gallery}
                     </div>
                     <div class="mod-detail-footer">
-                        <button onclick="closeModDetail()" class="detail-btn detail-btn-secondary">${svgIcon('close')}<span>关闭</span></button>
-                        <button onclick="shareModLink(${index})" class="detail-btn detail-btn-share">${svgIcon('share')}<span>分享</span></button>
-                        <button type="button" class="detail-btn detail-btn-primary" onclick="return handleModDownload(${index}, event)">${svgIcon('download')}<span data-download-label="${index}" data-manual-label="蓝奏云下载">${getDownloadLabel(file, '蓝奏云下载')}</span></button>
+                        <button aria-label="关闭详情" onclick="closeModDetail()" class="detail-btn detail-btn-secondary">${svgIcon('close')}<span>关闭</span></button>
+                        <button aria-label="分享模组" onclick="shareModLink(${index})" class="detail-btn detail-btn-share">${svgIcon('share')}<span>分享</span></button>
+                        <button type="button" class="detail-btn detail-btn-primary" onclick="return handleModDownload(${index}, event)">${svgIcon('download')}<span data-download-label="${index}">${getDownloadLabel(file)}</span></button>
                     </div>
                 `;
                 document.getElementById('modDetailOverlay').classList.add('active');
                 document.body.classList.add('modal-open');
-                observeLazyImages();
+                box.scrollTop = 0;
+                observeLazyImages(box);
                 // 加载只读评分摘要
                 loadRating(modName);
             };
@@ -1339,6 +1098,7 @@
             window.closeModDetail = function() {
                 ratingRequestId += 1;
                 activeRatingMod = '';
+                releaseImages(document.getElementById('modDetailBox'));
                 document.getElementById('modDetailOverlay').classList.remove('active');
                 checkAndRemoveModalOpen();
             };
@@ -1472,6 +1232,7 @@
             window.submitRating = function() {
                 if (!activeRatingMod || !pendingRating || ratingSubmitting) return;
                 ratingSubmitting = true;
+                const requestId = ++ratingRequestId;
                 renderRatingEditor();
                 fetch('/api/ratings', {
                     method: 'POST',
@@ -1482,6 +1243,7 @@
                 })
                     .then(r => r.ok ? r.json() : Promise.reject(new Error('评分提交失败')))
                     .then(d => {
+                        if (requestId !== ratingRequestId) return;
                         if (!d.ok) throw new Error(d.error || '评分提交失败');
                         activeRating = {
                             average: Number(d.average) || 0,
@@ -1494,6 +1256,7 @@
                         if (msgEl) msgEl.textContent = activeRating.myScore === pendingRating ? '评分已保存，可随时点击编辑修改' : '评分已更新';
                     })
                     .catch((e) => {
+                        if (requestId !== ratingRequestId) return;
                         ratingSubmitting = false;
                         renderRatingEditor();
                         const msgEl = document.getElementById('detailRatingMsg');
@@ -1508,7 +1271,7 @@
                 if (!t) {
                     t = document.createElement('div');
                     t.id = 'sfsToast';
-                    t.style.cssText = 'position:fixed;bottom:80px;left:50%;transform:translateX(-50%);background:rgba(0,0,0,.8);color:#fff;padding:10px 18px;border-radius:20px;font-size:13px;z-index:99999;opacity:0;transition:opacity .3s;pointer-events:none;max-width:80vw;text-align:center';
+                    t.setAttribute('role', 'status');
                     document.body.appendChild(t);
                 }
                 t.textContent = msg;
@@ -1536,7 +1299,11 @@
                     closeImgViewer();
                     return;
                 }
-                document.getElementById('imgViewerImg').src = viewerImages[viewerIndex];
+                const image = document.getElementById('imgViewerImg');
+                image.src = viewerImages[viewerIndex];
+                document.querySelectorAll('.img-viewer-nav, .img-viewer-counter').forEach(el => {
+                    el.hidden = viewerImages.length < 2;
+                });
                 document.getElementById('imgViewerCounter').textContent = `${viewerIndex + 1} / ${viewerImages.length}`;
             }
 
@@ -1553,7 +1320,6 @@
 
             /* ---------- 赞助 ---------- */
             const SPONSOR_CACHE_KEY = 'sfs_sponsor_cache';
-            const NUDGE_KEY = 'sfs_nudge_state';
             const sponsorImageList = [
                 "/sponsor-qr-v2.png"
             ];
@@ -1561,19 +1327,10 @@
             const FALLBACK_SPONSOR = {
                 headline: '如果这里帮到了你',
                 intro: '站里的模组都是业余时间挑、翻、打包的，全部免费提供。觉得这里省了时间，可以扫码支持一下，金额随意。',
-                tiers: [
-                    { amount: 0.01, title: '一分钱' },
-                    { amount: 0.5, title: '五毛' },
-                    { amount: 1, title: '一块' },
-                    { amount: 5, title: '五块' },
-                    { amount: 7.8, title: '七块八' },
-                    { amount: 10, title: '十块' }
-                ],
-                tierNote: '扫码后自己填金额，多少都是心意。',
                 links: [],
                 qrcodes: [{ label: '微信扫码 · 金额自填', img: sponsorImageList[0] }],
                 wall: [],
-                wallEmptyText: '还没有赞助者，你可以是第一个。',
+                wallEmptyText: '赞助名单暂未加载，感谢大家的支持。',
                 note: '目前仅支持微信扫码。赞助完全自愿，不影响任何下载与更新。'
             };
             let sponsorData = null;
@@ -1603,24 +1360,9 @@
                 const target = Number(goal.target) || 0;
                 const current = Number(goal.current) || 0;
                 const percent = target > 0 ? Math.min(100, Math.round((current / target) * 100)) : 0;
-                const tiers = Array.isArray(cfg.tiers) ? cfg.tiers : [];
                 const links = (Array.isArray(cfg.links) ? cfg.links : []).filter(l => l && l.url);
                 const qrs = Array.isArray(cfg.qrcodes) ? cfg.qrcodes : [];
-                const wall = Array.isArray(cfg.wall) ? cfg.wall : [];
-
-                // summary: 金额都很小的档位用六宫格排，别整成一长串卡片
-                const compactTiers = tiers.length > 0 && tiers.every(t => Number(t.amount) <= 10);
-                const tiersHtml = !tiers.length ? '' : (compactTiers
-                    ? `<div class="sponsor-tiers chips">${tiers.map(t => `
-                        <div class="sponsor-chip"><b>¥${escapeHtml(t.amount)}</b><span>${escapeHtml(t.title || '')}</span></div>`).join('')}</div>`
-                    : `<div class="sponsor-tiers">${tiers.map(t => `
-                        <div class="sponsor-tier">
-                            <div class="sponsor-tier-amount">¥${escapeHtml(t.amount)}</div>
-                            <div>
-                                <div class="sponsor-tier-title">${escapeHtml(t.title)}</div>
-                                <div class="sponsor-tier-desc">${escapeHtml(t.desc)}</div>
-                            </div>
-                        </div>`).join('')}</div>`);
+                const wall = sponsorNames(cfg);
 
                 box.innerHTML = `
                     <div class="sponsor-head">
@@ -1636,19 +1378,17 @@
                         </div>
                         <div class="sponsor-goal-bar"><div class="sponsor-goal-fill" style="width:${percent}%"></div></div>
                     </div>` : ''}
-                    ${tiersHtml}
-                    ${cfg.tierNote ? `<p class="sponsor-tier-note">${escapeHtml(cfg.tierNote)}</p>` : ''}
                     ${links.length ? `<div class="sponsor-actions">${links.map(l => `
                         <a class="sponsor-btn ${l.primary ? 'primary' : ''}" href="${escapeHtml(l.url)}" target="_blank" rel="noopener noreferrer" data-sponsor-link>${escapeHtml(l.label)}</a>`).join('')}</div>` : ''}
                     ${qrs.length ? `<div class="sponsor-qrs">${qrs.map(q => `
                         <div class="sponsor-qr">
-                            <img src="${escapeHtml(q.img)}" alt="${escapeHtml(q.label || '赞助码')}" loading="lazy" decoding="async" data-qr="${escapeHtml(q.img)}">
+                            <img src="${escapeHtml(q.img)}" alt="${escapeHtml(q.label || '赞助码')}" loading="lazy" decoding="async" data-qr="${escapeHtml(q.img)}" role="button" tabindex="0" aria-label="放大赞助码">
                             <span>${escapeHtml(q.label || '')}</span>
                         </div>`).join('')}</div>` : ''}
                     <div class="sponsor-wall">
-                        <div class="sponsor-wall-title">赞助者名单</div>
+                        <div class="sponsor-wall-title">赞助名单（不分先后）</div>
                         ${wall.length
-                            ? `<div class="sponsor-wall-list">${wall.map(w => `<span class="sponsor-wall-item">${escapeHtml(w.name)}${w.amount ? ' · ¥' + escapeHtml(w.amount) : ''}</span>`).join('')}</div>`
+                            ? `<div class="sponsor-wall-list">${wall.map(name => '<span class="sponsor-wall-item">' + escapeHtml(name) + '</span>').join('')}</div>`
                             : `<div class="sponsor-wall-empty">${escapeHtml(cfg.wallEmptyText || '')}</div>`}
                     </div>
                     <p class="sponsor-note">${escapeHtml(cfg.note || '')}</p>
@@ -1666,55 +1406,53 @@
                 });
             }
 
+            // 两处名单共用同一份纯文本，不按时间或金额排序。
+            function sponsorNames(cfg) {
+                const wall = Array.isArray(cfg.wall) ? cfg.wall : [];
+                const names = wall.filter(w => w && !w.anonymous && w.name).map(w => String(w.name));
+                const count = wall.filter(w => w && w.anonymous).length;
+                if (count) names.push('匿名赞助者' + (count > 1 ? ' × ' + count : ''));
+                return names;
+            }
+
             function loadSponsor() {
-                fetch('data/sponsor.json?v=20261126-wall1', { cache: 'no-cache' })
+                try {
+                    const cached = JSON.parse(localStorage.getItem(SPONSOR_CACHE_KEY));
+                    if (cached && Array.isArray(cached.wall)) {
+                        document.getElementById('sponsorFloatBtn').hidden = cached.enabled === false;
+                        sponsorData = cached;
+                        renderSponsorWall(cached);
+                    }
+                } catch (e) {}
+                fetch('data/sponsor.json?v=20261215-1', { cache: 'no-cache' })
                     .then(r => r.ok ? r.json() : null)
                     .then(data => {
-                        if (!data) return;
+                        if (!data) throw new Error();
                         // 赞助名单和赞助开关无关，先渲染
                         renderSponsorWall(data);
-                        if (data.enabled === false) return;
+                        document.getElementById('sponsorFloatBtn').hidden = data.enabled === false;
+                        if (data.enabled === false) closeSponsorModal();
                         sponsorData = data;
                         try { localStorage.setItem(SPONSOR_CACHE_KEY, JSON.stringify(data)); } catch (e) {}
                         // 窗口开着就顺手刷新一下内容
                         if (document.getElementById('sponsorModalOverlay').classList.contains('active')) renderSponsor();
                     })
-                    .catch(function () {});
+                    .catch(() => { if (!sponsorData) renderSponsorWall(FALLBACK_SPONSOR); });
             }
 
-            // 关于页面的赞助名单，数据取自 sponsor.json 的 wall
             function renderSponsorWall(cfg) {
                 const box = document.getElementById('sponsorWallList');
-                if (!box) return;
-                const list = Array.isArray(cfg && cfg.wall) ? cfg.wall.filter(w => w && w.name) : [];
-                if (!list.length) {
-                    box.innerHTML = '<div class="sponsor-wall-empty">'
-                        + escapeHtml((cfg && cfg.wallEmptyText) || '还没有赞助者，你可以是第一个。')
-                        + '</div>';
-                    return;
-                }
-                const card = function (name, meta, initial) {
-                    return '<div class="sponsor-wall-card">'
-                        + '<span class="sponsor-wall-avatar">' + escapeHtml(initial || String(name).slice(0, 1)) + '</span>'
-                        + '<span class="sponsor-wall-main">'
-                        + '<span class="sponsor-wall-name">' + escapeHtml(name) + '</span>'
-                        + (meta ? '<span class="sponsor-wall-amount">' + escapeHtml(meta) + '</span>' : '')
-                        + '</span></div>';
-                };
-                const named = list.filter(w => !w.anonymous);
-                const anon = list.filter(w => w.anonymous);
-                let html = named.map(function (w) {
-                    const money = (w.amount === null || w.amount === undefined || w.amount === '') ? '' : '¥' + w.amount;
-                    const meta = [money, w.date].filter(Boolean).join(' · ');
-                    return card(w.name, meta);
-                }).join('');
-                // 匿名合并成一张，别让墙上全是「匿名」
-                if (anon.length) html += card('匿名赞助者', anon.length > 1 ? '× ' + anon.length : '', '匿');
-                box.innerHTML = html;
+                const list = sponsorNames(cfg);
+                box.innerHTML = list.length ? list.map(name =>
+                    '<div class="sponsor-wall-card" role="listitem">'
+                    + '<span class="sponsor-wall-avatar" aria-hidden="true">' + escapeHtml(Array.from(name)[0]) + '</span>'
+                    + '<span class="sponsor-wall-name">' + escapeHtml(name) + '</span></div>'
+                ).join('') : '<div class="sponsor-wall-empty">' + escapeHtml(cfg.wallEmptyText) + '</div>';
             }
 
             function openSponsorModal() {
                 renderSponsor();
+                document.querySelector('.sponsor-modal-box').scrollTop = 0;
                 document.getElementById('sponsorModalOverlay').classList.add('active');
                 document.body.classList.add('modal-open');
                 sendEvent('sponsor_open');
@@ -1729,41 +1467,6 @@
             window.closeSponsorModal = closeSponsorModal;
             loadSponsor();
 
-            // 下载过几次后，右下角轻提示一次，不做弹窗轰炸
-            function showSponsorNudge() {
-                if (document.getElementById('sponsorNudge')) return;
-                const el = document.createElement('div');
-                el.id = 'sponsorNudge';
-                el.className = 'sponsor-nudge';
-                el.innerHTML = '<div class="sponsor-nudge-text">下载还顺利吗？站里的模组全部免费，觉得有用可以扫码支持一下。</div>' +
-                    '<button class="sponsor-nudge-btn" type="button">支持一下</button>' +
-                    '<button class="sponsor-nudge-close" type="button" aria-label="关闭">&times;</button>';
-                document.body.appendChild(el);
-                el.querySelector('.sponsor-nudge-btn').addEventListener('click', function () {
-                    el.remove();
-                    openSponsorModal();
-                });
-                el.querySelector('.sponsor-nudge-close').addEventListener('click', function () {
-                    document.getElementById('sponsorNudge').remove();
-                });
-                setTimeout(function () {
-                    const cur = document.getElementById('sponsorNudge');
-                    if (cur) cur.remove();
-                }, 12000);
-            }
-
-            function maybeSponsorNudge() {
-                let st = {};
-                try { st = JSON.parse(localStorage.getItem(NUDGE_KEY) || '{}') || {}; } catch (e) {}
-                if (st.off) return;
-                st.count = (st.count || 0) + 1;
-                // 每 8 次下载、且距上次提示超过 5 天才提示一次
-                const due = st.count % 8 === 0 && Date.now() - (st.lastAt || 0) > 5 * 864e5;
-                if (due) st.lastAt = Date.now();
-                try { localStorage.setItem(NUDGE_KEY, JSON.stringify(st)); } catch (e) {}
-                if (due) showSponsorNudge();
-            }
-
             /* ---------- 初始化 ---------- */
             function setFiles(data) {
                 if (Array.isArray(data)) {
@@ -1775,12 +1478,13 @@
                 } else {
                     throw new Error('数据格式错误');
                 }
+                catalogReady = true;
                 fileIndexMap = new Map();
                 fileSearchIndex = new WeakMap();
                 dateSortedFiles = null;
                 files.forEach(function(file, index) {
                     fileIndexMap.set(file, index);
-                    fileSearchIndex.set(file, ((file.name || '') + ' ' + (file.desc || '') + ' ' + (Array.isArray(file.tags) ? file.tags.join(' ') : '')).toLowerCase());
+                    fileSearchIndex.set(file, ((file.name || '') + ' ' + (file.author || '') + ' ' + (file.desc || '') + ' ' + (Array.isArray(file.tags) ? file.tags.join(' ') : '')).toLowerCase());
                 });
             }
 
@@ -1800,43 +1504,62 @@
                 });
             }
 
-            /* ---------- 首屏：支持直接用 URL hash 进入某个分类页（#skin / #parts） ---------- */
-            (function bootstrapCategoryFromHash() {
-                const raw = String(window.location.hash || '').replace(/^#/, '').toLowerCase();
-                if (!raw || !CATEGORY_GROUPS[raw] || raw === 'all') {
-                    applyCategory('all', { skipHash: true, skipRender: true });
+            function restorePage() {
+                const hash = location.hash.slice(1).toLowerCase();
+                if (hash === 'main-content') return;
+                if (['contact', 'contact-feedback', 'contact-other'].includes(hash)) {
+                    showPage('about');
+                    selectContactTopic(hash.split('-')[1] || 'submit');
+                    contact.focus({ preventScroll: true });
+                    const revealContact = () => {
+                        if (location.hash.slice(1) === hash) contact.scrollIntoView({ block: 'start', behavior: 'instant' });
+                    };
+                    revealContact();
+                    if (document.readyState !== 'complete') {
+                        window.addEventListener('pageshow', () => requestAnimationFrame(revealContact), { once: true });
+                    }
                     return;
                 }
-                applyCategory(raw, { skipHash: true, skipRender: true });
-            })();
+                const page = ['about', 'tutorial', 'blueprints', 'tools'].includes(hash) ? hash : 'mods';
+                showPage(page);
+                if (page === 'mods') applyCategory(CATEGORY_ORDER.includes(hash) ? hash : 'all', { skipHash: true });
+            }
+            let blueprintStatus = 'idle';
+            restorePage();
+            window.addEventListener('hashchange', restorePage);
+            // 页脚链接与当前地址相同时，浏览器不会再次触发 hashchange。
+            document.querySelectorAll('a[href^="#contact"]').forEach(link => link.addEventListener('click', event => {
+                if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || link.hash !== location.hash) return;
+                event.preventDefault();
+                restorePage();
+            }));
 
             // 优先从本地缓存读取并立即渲染
-            let cacheLoaded = false;
+            let cachedCatalog = '';
             try {
                 const cacheRaw = localStorage.getItem('sfs_data_cache');
                 if (cacheRaw) {
                     setFiles(JSON.parse(cacheRaw));
                     renderFiles();
-                    cacheLoaded = true;
+                    cachedCatalog = cacheRaw;
                 }
             } catch (e) {
                 console.warn('缓存读取失败:', e);
             }
 
-            fetch('data/data.json?v=20261108-cache1', { cache: 'no-cache' })
+            fetch('data/data.json?v=20261215-1', { cache: 'no-cache' })
                 .then(response => {
                     if (!response.ok) throw new Error('HTTP ' + response.status);
                     return response.json();
                 })
                 .then(data => {
                     const newVersion = JSON.stringify(data);
-                    const oldVersion = localStorage.getItem('sfs_data_version');
-                    if (newVersion !== oldVersion || !cacheLoaded) {
+                    if (newVersion !== cachedCatalog) {
                         setFiles(data);
                         renderFiles();
                         try {
-                            localStorage.setItem('sfs_data_cache', JSON.stringify(data));
-                            localStorage.setItem('sfs_data_version', newVersion);
+                            localStorage.removeItem('sfs_data_version');
+                            localStorage.setItem('sfs_data_cache', newVersion);
                         } catch (e) {
                             console.warn('缓存写入失败:', e);
                         }
@@ -1844,25 +1567,30 @@
                 })
                 .catch(err => {
                     console.error('数据加载失败:', err);
-                    if (!cacheLoaded) {
+                    if (!cachedCatalog) {
                         handleDataError();
                     }
                 });
 
-            fetch('data/blueprints.json?v=20261108-cache1', { cache: 'no-cache' })
-                .then(response => {
+            async function loadBlueprints() {
+                if (blueprintStatus !== 'idle') return;
+                blueprintStatus = 'loading';
+                const empty = document.getElementById('blueprintEmpty');
+                empty.hidden = false;
+                empty.textContent = '正在加载蓝图…';
+                try {
+                    const response = await fetch('data/blueprints.json?v=20261215-1', { cache: 'no-cache' });
                     if (!response.ok) throw new Error('HTTP ' + response.status);
-                    return response.json();
-                })
-                .then(data => {
-                    setBlueprints(data);
+                    setBlueprints(await response.json());
+                    empty.textContent = '暂时没有可下载的配套蓝图。';
                     renderBlueprints();
-                })
-                .catch(err => {
-                    console.warn('蓝图数据加载失败:', err);
-                    setBlueprints([]);
-                    renderBlueprints();
-                });
+                    blueprintStatus = 'ready';
+                } catch (err) {
+                    blueprintStatus = 'idle';
+                    empty.innerHTML = '蓝图加载失败，<button type="button">重新加载</button>';
+                    empty.querySelector('button').onclick = loadBlueprints;
+                }
+            }
 
             // 记录下载
             function logDownload(index) {
@@ -1879,8 +1607,6 @@
                     keepalive: true,
                     cache: 'no-store'
                 }).catch(() => {});
-                // 下载完顺手判断要不要出一次赞助轻提示
-                maybeSponsorNudge();
             }
 
             /* ---------- 下载记录弹窗 ---------- */
@@ -1976,9 +1702,9 @@
                 cardOpacity: 100,
                 accentColor: '#111111',
                 colorTheme: 'solid',
-                titleGradient: true,
+                titleGradient: false,
                 liquidGlass: false,
-                backgroundStyle: 'image',
+                backgroundStyle: 'plain',
                 backgroundImage: '',
                 backgroundSource: 'default',
                 backgroundFit: 'cover',
@@ -2060,10 +1786,11 @@
                     </div>`).join('');
 
                 // 检查是否有未读公告
-                const readIds = JSON.parse(localStorage.getItem(ANNOUNCE_KEY) || '[]');
-                const hasUnread = announcements.length > readIds.length;
+                let readIds = [];
+                try { readIds = JSON.parse(localStorage.getItem(ANNOUNCE_KEY)) || []; } catch (e) {}
+                const hasUnread = !Array.isArray(readIds) || announcements.some(item => !readIds.includes(item.date + '|' + item.title));
                 const badge = document.getElementById('announceBadge');
-                if (hasUnread) badge.classList.add('show');
+                badge.classList.toggle('show', hasUnread);
             }
 
             // summary: 判断横幅现在该不该显示（开关、时间窗口、用户关过没有）
@@ -2137,7 +1864,7 @@
 
             // summary: 拉公告数据，同步更新横幅和面板，并缓存一份给下次首屏用
             function loadAnnounce() {
-                fetch('data/announce.json?v=20261101-perf1', { cache: 'no-cache' })
+                fetch('data/announce.json?v=20261215-1', { cache: 'no-cache' })
                     .then(r => r.ok ? r.json() : null)
                     .then(data => {
                         if (!data) return;
@@ -2149,15 +1876,9 @@
                     .catch(function () {});
             }
 
-            // 先放一条默认公告，网络回来后再被真实数据覆盖
-            renderAnnouncements([
-                {
-                    type: 'info',
-                    title: '欢迎使用汉化模组站',
-                    content: '本站提供 Spaceflight Simulator 汉化模组下载，所有模组仅供学习交流。如遇问题请加QQ群 923038827 反馈。',
-                    date: '2026-07-11'
-                }
-            ]);
+            // 优先显示之前加载的公告，再刷新。
+            try { announceData = normalizeAnnounce(JSON.parse(localStorage.getItem(ANNOUNCE_CACHE_KEY))); } catch (e) {}
+            renderAnnouncements(announceData.items);
             loadAnnounce();
 
             function openAnnouncePanel() {
@@ -2166,15 +1887,14 @@
                 document.body.classList.add('modal-open');
                 const badge = document.getElementById('announceBadge');
                 badge.classList.remove('show');
-                const list = document.getElementById('announceList');
-                const count = list.querySelectorAll('.announce-item').length;
-                localStorage.setItem(ANNOUNCE_KEY, JSON.stringify(Array.from({length: count}, (_, i) => i)));
+                const readIds = announceData.items.map(item => item.date + '|' + item.title);
+                try { localStorage.setItem(ANNOUNCE_KEY, JSON.stringify(readIds)); } catch (e) {}
             }
             function closeAnnouncePanel() {
                 document.getElementById('announcePanel').classList.remove('active');
                 document.getElementById('announcePanelOverlay').classList.remove('active');
                 // 检查是否还有其他弹窗/面板打开
-                const anyOpen = document.querySelector('.modal-overlay.active, .mod-detail-overlay.active, .sponsor-modal-overlay.active, .img-viewer-overlay.active, .settings-panel.active, .settings-panel-overlay.active');
+                const anyOpen = document.querySelector('.mod-detail-overlay.active, .sponsor-modal-overlay.active, .img-viewer-overlay.active, .settings-panel.active, .settings-panel-overlay.active');
                 if (!anyOpen) document.body.classList.remove('modal-open');
             }
 
@@ -2325,7 +2045,7 @@
                 const imageReady = usesDefaultBackground || Boolean(imageUrl);
                 const activeBackground = settings.backgroundStyle === 'image' && !imageReady ? 'grid' : settings.backgroundStyle;
                 // 图片背景不再锁定调色盘：允许在图片背景下继续使用主题颜色。
-                // 目前仅黑夜模式仍锁定为高对比配色。
+                // 目前仅深色模式仍锁定为高对比配色。
                 const colorAdjustmentLocked = Boolean(settings.darkMode);
                 const activeAccent = settings.darkMode ? '#FFFFFF' : selectedAccent;
                 settings.accentColor = selectedAccent;
@@ -2358,7 +2078,7 @@
                 customHexInput.value = selectedAccent;
                 customColorPreview.style.background = selectedAccent;
                 customPaletteDesc.textContent = colorAdjustmentLocked
-                    ? '黑夜模式下已锁定为高对比配色'
+                    ? '深色模式下已锁定为高对比配色'
                     : '无需浏览器系统取色器，拖动即可选择颜色';
                 const activePreset = settings.colorTheme === 'solid' && selectedAccent === '#111111'
                         ? 'ink'
@@ -2370,7 +2090,7 @@
                     btn.disabled = colorAdjustmentLocked;
                 });
                 accentColorDesc.textContent = settings.darkMode
-                    ? '黑夜模式下已锁定为高对比配色；切回浅色模式后可调整'
+                    ? '深色模式下已锁定为高对比配色；切回浅色模式后可调整'
                     : '同步应用于卡片、设置、公告、赞助和主按钮';
                 document.body.classList.remove('background-plain', 'background-grid', 'background-image');
                 document.body.classList.add('background-' + activeBackground);
@@ -2399,17 +2119,17 @@
                     ? '已按设备使用横屏或竖屏默认壁纸；可随时改为本地图片或链接'
                     : settings.backgroundSource === 'url'
                     ? '仅接受公开 HTTPS 图片地址；提交前会检查图片能否加载'
-                    : '从本机选择 JPG、PNG 或 WebP 图片；文件大小不再限制';
+                    : '从本机选择 JPG、PNG 或 WebP 图片';
                 backgroundPreview.classList.toggle('has-image', imageReady);
                 const previewUrl = usesDefaultBackground ? getDefaultBackgroundPreviewUrl() : imageUrl;
-                backgroundPreview.style.backgroundImage = imageReady ? 'url("' + previewUrl.replace(/"/g, '%22') + '")' : '';
+                backgroundPreview.style.backgroundImage = imageReady && (activeBackground === 'image' || backgroundPreview.closest('details').open) ? 'url("' + previewUrl.replace(/"/g, '%22') + '")' : '';
                 backgroundPreview.style.backgroundSize = settings.backgroundFit;
                 backgroundPreviewEmpty.hidden = imageReady;
                 backgroundUploadStatus.textContent = usesDefaultBackground
                     ? '当前使用设备适配的默认壁纸；本地图片文件大小不再限制'
                     : imageReady
                         ? (settings.backgroundSource === 'url' ? '当前使用 HTTPS 图片链接，可随时移除或改为本地图片' : '当前图片仅保存在此浏览器，可随时移除或更换')
-                        : '支持 JPG、PNG、WebP；文件大小不再限制';
+                        : '支持 JPG、PNG、WebP';
                 backgroundFitSelector.querySelectorAll('[data-background-fit]').forEach(btn => {
                     const active = btn.dataset.backgroundFit === settings.backgroundFit;
                     btn.classList.toggle('active', active);
@@ -2420,6 +2140,7 @@
             }
 
             // 打开/关闭面板
+            backgroundPreview.closest('details').addEventListener('toggle', applyCustomStyle);
             function openPanel() {
                 panel.classList.add('active');
                 overlay.classList.add('active');
@@ -2428,7 +2149,7 @@
             function closePanel() {
                 panel.classList.remove('active');
                 overlay.classList.remove('active');
-                const anyOpen = document.querySelector('.modal-overlay.active, .mod-detail-overlay.active, .sponsor-modal-overlay.active, .img-viewer-overlay.active, .announce-panel.active, .announce-panel-overlay.active');
+                const anyOpen = document.querySelector('.mod-detail-overlay.active, .sponsor-modal-overlay.active, .img-viewer-overlay.active, .announce-panel.active, .announce-panel-overlay.active');
                 if (!anyOpen) document.body.classList.remove('modal-open');
             }
 
@@ -2442,7 +2163,7 @@
                 // summary: 这里出错只影响配色，不能拖垮后面的开关和布局
                 try { applyCustomStyle(); } catch (e) { console.warn('[sfs] 自定义样式应用失败', e); }
 
-                // 黑夜模式
+                // 深色模式
                 document.body.classList.toggle('dark-mode', settings.darkMode);
                 darkModeToggle.checked = settings.darkMode;
 
@@ -2486,7 +2207,9 @@
                 // 一行显示个数（仅在网格布局下生效）
                 if (settings.layoutStyle === 'grid') {
                     if (settings.columns > 0) {
-                        grid.style.gridTemplateColumns = 'repeat(' + settings.columns + ', 1fr)';
+                        // 首选列数只设上限，窄屏自动减少列数。
+                        const count = Math.min(5, Math.max(1, Math.floor(settings.columns)));
+                        grid.style.gridTemplateColumns = 'repeat(auto-fill, minmax(min(100%, max(220px, (100% - ' + (count - 1) + ' * var(--card-gap)) / ' + count + ')), 1fr))';
                     } else {
                         grid.style.gridTemplateColumns = '';
                     }
@@ -2529,11 +2252,10 @@
 
                 // 懒加载
                 lazyLoadToggle.checked = settings.lazyLoad;
+                window.dispatchEvent(new CustomEvent('sfs-lazy-load', { detail: settings.lazyLoad !== false }));
 
-                // 下载方式：直链已恢复（临时 IP 源），恢复三值校验。
+                // 兼容历史设置，现有下载方式为直链和蓝奏云。
                 if (!['direct', 'lanzou'].includes(settings.downloadMode)) {
-                    // 'auto'（自动安装）尚未完成，按钮已禁用；这里再兜一层，
-                    // 防止旧 localStorage 里残留的 'auto' 让 UI 显示成选中一个灰按钮。
                     settings.downloadMode = settings.downloadMode === 'manual' ? 'lanzou' : 'direct';
                 }
                 if (downloadModeSelector) {
@@ -2544,20 +2266,18 @@
                     });
                     const messages = {
                         direct: {
-                            desc: '从固定 HTTPS 直链直接下载 ZIP 文件',
-                            note: '直链下载会在浏览器中直接获取文件；未配置安全直链的资源将回退到蓝奏云。'
+                            desc: '通过直链下载 ZIP 文件',
+                            note: '部分直链使用 HTTP，若浏览器拦截或下载失败，请切换到蓝奏云。'
                         },
                         lanzou: {
                             desc: '打开原蓝奏云分享页后手动下载',
                             note: '也可以在设置中切换为直链下载。'
                         }
                     };
-                    // 'auto' 已被禁用（按钮 disabled + 上面强制降级），
-                    // 正常只会是 direct / lanzou；兜底防止 messages[...] 读到 undefined。
                     const msg = messages[settings.downloadMode] || messages.direct;
                     downloadModeDesc.textContent = msg.desc;
                     downloadModeNote.textContent = msg.note;
-                    window.dispatchEvent(new Event('sfs-download-mode-change'));
+                    window.dispatchEvent(new CustomEvent('sfs-download-mode-change', { detail: settings.downloadMode }));
                 }
             }
 
@@ -2587,7 +2307,7 @@
                 if (event) event.preventDefault();
                 if (accentColorInput.disabled) {
                     toast(settings.darkMode
-                        ? '黑夜模式下主题颜色已锁定；切回浅色模式后可调整'
+                        ? '深色模式下主题颜色已锁定；切回浅色模式后可调整'
                         : '图片背景下主题颜色已锁定；切回网格或纯色背景后可调整');
                     return;
                 }
@@ -2650,7 +2370,7 @@
             });
             themePresetRow.querySelectorAll('[data-theme-preset]').forEach(btn => {
                 btn.addEventListener('click', function() {
-                    // 仅黑夜模式锁定配色；图片背景不再阻止切换主题预设
+                    // 仅深色模式锁定配色；图片背景不再阻止切换主题预设
                     if (settings.darkMode) return;
                     settings.accentColor = normalizeAccentColor(this.dataset.color);
                     settings.colorTheme = this.dataset.themePreset;
@@ -2909,4 +2629,69 @@
             }, { passive: true });
             toggleVisibility();
 
+        })();
+
+        // 对话框按打开顺序处理键盘操作，关闭上层时将焦点交还给触发按钮。
+        (function() {
+            const closeActions = {
+                modDetailOverlay: () => closeModDetail(),
+                imgViewerOverlay: () => closeImgViewer(),
+                sponsorModalOverlay: () => closeSponsorModal(),
+                dlHistoryOverlay: () => closeDlHistory(),
+                blueprintDependencyOverlay: () => closeBlueprintDependency(),
+                modDependencyOverlay: () => closeModDependency(),
+                settingsPanel: () => document.getElementById('settingsPanelClose').click(),
+                announcePanel: () => document.getElementById('announceCloseBtn').click()
+            };
+            const stack = [];
+            const watch = new MutationObserver(changes => {
+                for (const { target } of changes) {
+                    const index = stack.findIndex(entry => entry.target === target);
+                    if (target.classList.contains('active')) {
+                        if (index >= 0) continue;
+                        stack.push({ target, before: document.activeElement });
+                        const dialog = target.querySelector('[role="dialog"]') || target;
+                        dialog.tabIndex = -1;
+                        dialog.focus({ preventScroll: true });
+                    } else if (index >= 0) {
+                        const [entry] = stack.splice(index, 1);
+                        if (entry.before && entry.before.isConnected && entry.before.getClientRects().length) {
+                            entry.before.focus({ preventScroll: true });
+                        }
+                    }
+                }
+            });
+            Object.keys(closeActions).forEach(id => watch.observe(document.getElementById(id), {
+                attributes: true, attributeFilter: ['class']
+            }));
+            document.addEventListener('keydown', event => {
+                if (event.defaultPrevented || event.isComposing) return;
+                if (event.target.matches('img[role="button"]') && ['Enter', ' '].includes(event.key)) {
+                    event.preventDefault();
+                    event.target.click();
+                    return;
+                }
+                if (!stack.length) return;
+                const { target } = stack[stack.length - 1];
+                if (event.key === 'Escape') {
+                    event.preventDefault();
+                    const editor = target.querySelector('#ratingEditor:not([hidden])');
+                    if (editor) {
+                        closeRatingEditor();
+                        document.getElementById('ratingEditBtn').focus();
+                    } else closeActions[target.id]();
+                } else if (target.id === 'imgViewerOverlay' && ['ArrowLeft', 'ArrowRight'].includes(event.key)) {
+                    event.preventDefault();
+                    changeImg(event.key === 'ArrowLeft' ? -1 : 1);
+                } else if (event.key === 'Tab') {
+                    const items = Array.from(target.querySelectorAll('button:enabled, a[href], input:enabled, summary, select:enabled, [tabindex="0"]'))
+                        .filter(el => el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden');
+                    const first = items[0], last = items[items.length - 1];
+                    if (!first) return;
+                    if (!items.includes(document.activeElement) || document.activeElement === (event.shiftKey ? first : last)) {
+                        event.preventDefault();
+                        (event.shiftKey ? last : first).focus();
+                    }
+                }
+            });
         })();

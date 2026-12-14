@@ -21,6 +21,16 @@ function verifyBlueprintDocument(document, label) {
   });
 }
 
-verifyBlueprintDocument(loadJson('data/blueprints.json'), 'blueprints.json');
+const catalog = loadJson('data/data.json');
+const mods = Array.isArray(catalog) ? catalog : catalog.files;
+const names = new Set(mods.map(mod => mod.name));
+const blueprints = loadJson('data/blueprints.json');
+verifyBlueprintDocument(blueprints, 'blueprints.json');
+for (const item of [...blueprints.blueprints, ...mods]) {
+  for (const dep of item.requirements || []) {
+    const name = typeof dep === 'string' ? dep : dep.name;
+    assert.ok(names.has(name), item.name + ' 找不到依赖模组 ' + name);
+  }
+}
 verifyBlueprintDocument(loadJson('data/blueprints.template.json'), 'blueprints.template.json');
 console.log('blueprint data verification passed');

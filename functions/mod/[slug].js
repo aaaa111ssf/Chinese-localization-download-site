@@ -30,7 +30,8 @@ export async function onRequestGet(context) {
     let config = {};
     try {
         const resp = await fetch(origin + '/data/data.json');
-        if (resp.ok) data = await resp.json();
+        if (!resp.ok) throw new Error('catalog');
+        data = await resp.json();
     } catch (e) {
         return new Response('数据加载失败', { status: 500 });
     }
@@ -52,14 +53,16 @@ export async function onRequestGet(context) {
 
     const images = (Array.isArray(file.images) ? file.images : file.images ? [file.images] : [])
         .filter(u => typeof u === 'string' && u);
-    const tags = (Array.isArray(file.tags) ? file.tags : []).map(t => esc(t)).join(' ');
+    const tags = Array.isArray(file.tags) ? file.tags : [];
+    const needsCode = ['1', 'true', 'yes'].includes(String(file.pwd).trim().toLowerCase());
+    const direct = /^https?:\/\//i.test(file.installUrl || '') ? file.installUrl : '';
     const pageUrl = origin + '/mod/' + slug;
     const mainUrl = origin + '/';
     const cover = images[0] || '';
 
     const galleryHtml = images.length > 0
         ? `<div class="mod-gallery">${images.map((img, i) =>
-            `<img src="${esc(img)}" alt="${esc(file.name)}预览图${i + 1}" loading="lazy" decoding="async">`).join('')}</div>`
+            `<img src="${esc(img)}" alt="${esc(file.name)}预览图${i + 1}" onerror="this.replaceWith(document.createTextNode('预览图暂时无法加载'))" loading="${i ? 'lazy' : 'eager'}" decoding="async">`).join('')}</div>`
         : '';
 
     // 依赖模组区块：与主站一致，受 config.depsEnabled 总开关与模组 depsEnabled 控制
@@ -78,7 +81,7 @@ export async function onRequestGet(context) {
         : [];
     const depsHtml = depsEnabled && requirements.length > 0
         ? `<div class="section"><h2>依赖模组</h2><div class="dep-list">${requirements.map(dep =>
-            `<div class="dep-row"><div><strong>${esc(dep.name)}</strong><span>${esc(dep.note)}</span></div><a class="dep-link" href="${esc(mainUrl)}">去下载</a></div>`).join('')}</div><p class="dep-tip">未安装依赖模组时，模组可能加载失败或部件缺失。</p></div>`
+            `<div class="dep-row"><div><strong>${esc(dep.name)}</strong><span>${esc(dep.note)}</span></div><a class="dep-link" href="${esc(mainUrl)}?q=${encodeURIComponent(dep.name)}">查看模组</a></div>`).join('')}</div><p class="dep-tip">未安装依赖模组时，模组可能加载失败或部件缺失。</p></div>`
         : '';
 
     const jsonLd = JSON.stringify({
@@ -99,7 +102,7 @@ export async function onRequestGet(context) {
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>${esc(file.name)} - SFS汉化模组下载中心</title>
 <meta name="description" content="${esc((file.desc || '').slice(0, 150))}">
 <meta name="keywords" content="SFS,Spaceflight Simulator,${esc(file.name)},汉化模组,模组下载">
@@ -130,10 +133,6 @@ body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Micr
 .btn:hover{background:#111;color:#fff}
 .btn-dl{background:#111;color:#fff;flex:1;min-width:180px}
 .btn-dl:hover{background:#333;border-color:#333}
-.btn-fav.active{background:#111;color:#fff}
-.btn-home{background:#fff;color:#111}
-.stats{display:flex;gap:20px;margin-top:16px;font-size:13px;color:#555}
-.stats .s{display:flex;align-items:center;gap:6px}
 .mod-gallery{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:12px;margin:24px 0}
 .mod-gallery img{width:100%;border-radius:8px;border:1px solid #e5e5e5;display:block;background:#fafafa}
 .section{background:#fff;border:1px solid #e5e5e5;border-radius:12px;padding:24px;margin-bottom:24px}
@@ -149,7 +148,6 @@ body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Micr
 .star-svg-base{fill:#e0e0e0}
 .star-fill{position:absolute;inset:0;overflow:hidden;display:block}
 .star-svg-fill{fill:#111}
-.avatar-set-btn{display:none}
 .dep-list{display:grid;gap:10px}
 .dep-row{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:12px 14px;border:1px solid #eee;border-radius:10px;background:#fafafa}
 .dep-row strong{display:block;color:#111;font-size:14px}
@@ -157,7 +155,13 @@ body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Micr
 .dep-link{flex:0 0 auto;display:inline-block;padding:7px 12px;border-radius:8px;background:#111;color:#fff;text-decoration:none;font-size:12px;font-weight:600}
 .dep-link:hover{background:#333}
 .dep-tip{margin-top:12px;color:#999;font-size:12px}
-@media(max-width:600px){.hero h1{font-size:20px}.btn{width:100%}.hero{padding:20px}}
+body{background:#f4f6f9;overflow-wrap:anywhere}
+.wrap{padding:max(20px,env(safe-area-inset-top)) max(14px,env(safe-area-inset-right)) max(30px,env(safe-area-inset-bottom)) max(14px,env(safe-area-inset-left))}
+.hero,.section{margin-bottom:16px}.hero .section{padding:0;border:0;margin-top:16px}.mod-gallery{margin:0}
+.code,.feedback{margin-top:12px;font-size:14px}.code code{font-size:16px;font-weight:700;user-select:all}.feedback a{color:#18549b;text-underline-offset:3px}
+.btn{min-height:44px;font-family:inherit}.dep-link{min-height:40px;display:inline-flex;align-items:center}.star-wrap{border:0;background:none;cursor:pointer;width:38px;height:42px;padding:0}.star-wrap svg{width:38px;height:42px;padding:6px}.star-fill{pointer-events:none}
+@media(max-width:600px){.hero h1{font-size:21px}.hero,.section{padding:16px}.btn,.btn-dl{min-width:0;flex:1 1 auto;padding:10px 12px;font-size:14px}.actions,.meta{gap:7px}.meta .m{padding:4px 8px}.mod-gallery{grid-template-columns:1fr}.dep-row{padding:10px;gap:8px}.rating-info{gap:8px}.stars{gap:0}}
+@media(prefers-color-scheme:dark){body{background:#101216;color:#eee}.hero,.section{background:#191b20;border-color:#383d46}.section h2,.rating-num,.rating-msg,.dep-row strong{color:#fff;border-color:#383d46}.back,.desc,.meta,.rating-count,.dep-tip,.dep-row span,.feedback a{color:#c2cbd9}.meta .m,.tags span,.dep-row{color:#dce4f0;background:#262c36;border-color:#393f4b}.star-svg-base{fill:#505664}.star-svg-fill{fill:#f2bc4a}.btn-dl,.dep-link{background:#dfebff;color:#162334}}
 </style>
 </head>
 <body>
@@ -165,7 +169,7 @@ body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Micr
     <a class="back" href="${esc(mainUrl)}">← 返回 SFS 汉化模组下载中心</a>
     <div class="hero">
         <h1>${esc(file.name)}</h1>
-        <div class="tags">${tags ? tags.split(' ').map(t => `<span>${t}</span>`).join('') : ''}</div>
+        <div class="tags">${tags.map(t => `<span>${esc(t)}</span>`).join('')}</div>
         <div class="meta">
             <span class="m">版本 ${esc(file.version || 'v1.0')}</span>
             <span class="m">作者 ${esc(file.author || 'A Future star')}</span>
@@ -174,19 +178,17 @@ body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Micr
             <span class="m">更新 ${esc(file.date || '')}</span>
         </div>
         <div class="desc">${esc(file.desc || '暂无描述')}</div>
-        <div class="stats" id="modStats">
-            <span class="s" id="statRating">评分 <b>--</b></span>
-        </div>
+        ${depsHtml}
         <div class="actions">
-            <a class="btn btn-dl" href="${esc(file.link || '#')}" target="_blank" rel="noopener" id="dlBtn">下载模组</a>
+            ${direct ? `<a class="btn btn-dl" href="${esc(direct)}" target="_blank" rel="noopener" data-download>直链下载</a>` : ''}
+            ${file.link ? `<a class="btn" href="${esc(file.link)}" target="_blank" rel="noopener" data-download id="dlBtn">蓝奏云下载</a>` : ''}
             <button class="btn btn-share" onclick="sharePage()">分享</button>
-            <a class="btn btn-home" href="${esc(mainUrl)}">回到主页</a>
         </div>
+        ${needsCode && file.link ? '<p class="code">蓝奏云提取码 <code>afs</code></p>' : ''}
+        <p class="feedback"><a href="/#contact-feedback">下载有问题？联系站主</a></p>
     </div>
 
     ${galleryHtml ? `<div class="section"><h2>预览图</h2>${galleryHtml}</div>` : ''}
-
-    ${depsHtml}
 
     <div class="section">
         <h2>评分</h2>
@@ -195,13 +197,12 @@ body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Micr
             <div class="stars" id="starRow"></div>
             <div class="rating-count" id="ratingCount"></div>
         </div>
-        <div class="rating-msg" id="ratingMsg"></div>
+        <div class="rating-msg" id="ratingMsg" role="status"></div>
     </div>
 </div>
 
 <script>
 const MOD_NAME = ${JSON.stringify(file.name)};
-const MOD_SLUG = ${JSON.stringify(slug)};
 const PAGE_URL = ${JSON.stringify(pageUrl)};
 
 /* 评分（双层半星，参考 sfs-cn-mod） */
@@ -217,7 +218,9 @@ function renderStars(score) {
     row.innerHTML = '';
     for (let i = 1; i <= 5; i++) {
         const fill = Math.min(1, Math.max(0, score - i + 1));
-        const wrap = document.createElement('span');
+        const wrap = document.createElement('button');
+        wrap.type = 'button';
+        wrap.setAttribute('aria-label', '评 ' + i + ' 星');
         wrap.className = 'star-wrap';
         const base = makeStarSvg('star-svg-base');
         const fillSpan = document.createElement('span');
@@ -240,9 +243,8 @@ function loadRating() {
             currentAvg = d.average || 0;
             document.getElementById('ratingNum').textContent = currentAvg ? currentAvg.toFixed(1) : '--';
             document.getElementById('ratingCount').textContent = d.count ? d.count + ' 人评分' : '暂无评分';
-            document.getElementById('statRating').innerHTML = '评分 <b>' + (currentAvg || '--') + '</b>';
             renderStars(currentAvg);
-        }).catch(() => {});
+        }).catch(() => { document.getElementById('ratingCount').textContent = '评分暂时无法加载'; });
 }
 function submitRating(score) {
     const msg = document.getElementById('ratingMsg');
@@ -270,19 +272,21 @@ function submitRating(score) {
 loadRating();
 
 /* 分享 */
-function sharePage() {
-    const text = MOD_NAME + ' - SFS汉化模组下载中心';
-    if (navigator.share) {
-        navigator.share({ title: text, url: PAGE_URL }).catch(() => {});
-    } else {
-        navigator.clipboard.writeText(PAGE_URL).then(() => {
-            alert('链接已复制：' + PAGE_URL);
-        });
+async function sharePage() {
+    try {
+        if (navigator.share) return await navigator.share({ title: MOD_NAME, url: PAGE_URL });
+        await navigator.clipboard.writeText(PAGE_URL);
+        document.querySelector('.btn-share').textContent = '已复制链接';
+    } catch (e) {
+        if (e.name !== 'AbortError') window.prompt('复制模组链接', PAGE_URL);
     }
 }
 
-/* 下载上报 */
-document.getElementById('dlBtn').addEventListener('click', () => {
+document.querySelectorAll('[data-download]').forEach(link => link.addEventListener('click', () => {
+    const code = document.querySelector('.code code');
+    if (link.id === 'dlBtn' && code && navigator.clipboard) {
+        navigator.clipboard.writeText(code.textContent).catch(() => {});
+    }
     fetch('/api/log', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
@@ -290,7 +294,7 @@ document.getElementById('dlBtn').addEventListener('click', () => {
         keepalive: true,
         cache: 'no-store'
     }).catch(() => {});
-});
+}));
 
 </script>
 </body>

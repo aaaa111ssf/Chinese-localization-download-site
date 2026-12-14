@@ -4,7 +4,8 @@
      {
       "id": "blueprint-20",
       "name": "阿尔忒弥斯计划配套蓝图",
-      "desc": "阿尔忒弥斯计划配套蓝图 下载密码afs",
+      "desc": "阿尔忒弥斯计划配套蓝图，导入前请先安装所需模组。",
+      "pwd": 1,
       "link": "https://wwaqu.lanzoub.com/i4bS74dbb7kh",
       "images": [
         "https://cdn.jsdmirror.com/gh/aaaa111ssf/images@main/240.webp"
@@ -17,7 +18,7 @@
       "date": "2026-10-25",
       "requirements": [
         {
-          "name": "阿尔忒弥斯计划",
+          "name": "阿尔忒弥斯计划-修复",
           "note": "需下载安装此模组"
         }
       ]
