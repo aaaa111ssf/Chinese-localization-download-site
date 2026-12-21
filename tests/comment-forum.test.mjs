@@ -1,0 +1,338 @@
+import assert from 'node:assert/strict';
+import { onRequest as walineProxy, validateCommentPayload } from '../functions/waline-proxy/[[path]].js';
+import { onRequestGet as forumGet, onRequestPost as forumPost } from '../functions/api/forum.js';
+
+function createKv() {
+    const map = new Map();
+    return {
+        map,
+        async get(key) { return map.has(key) ? map.get(key) : null; },
+        async put(key, value) { map.set(key, String(value)); }
+    };
+}
+
+function makeRequest(path, { method = 'GET', body, headers = {}, origin = 'https://sfszhmod.pages.dev' } = {}) {
+    const finalHeaders = Object.assign({
+        'CF-Connecting-IP': '203.0.113.9',
+        'User-Agent': 'comment-forum-test'
+    }, headers);
+    if (origin) finalHeaders.Origin = origin;
+    if (body !== undefined) finalHeaders['Content-Type'] = 'application/json';
+    return new Request('https://sfszhmod.pages.dev' + path, {
+        method,
+        headers: finalHeaders,
+        body: body !== undefined ? JSON.stringify(body) : undefined
+    });
+}
+
+/* ---------------- 代理层防刷测试 ---------------- */
+const originalFetch = globalThis.fetch;
+const upstreamCalls = [];
+globalThis.fetch = async (url, options) => {
+    upstreamCalls.push({ url: String(url), options });
+    const payload = JSON.parse(options.body || '{}');
+    return new Response(JSON.stringify({ errno: 0, data: { id: 1, echo: payload } }), {
+        status: 201,
+        headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' }
+    });
+};
+
+const proxyCtx = (request, kv) => ({ request, env: { SFS: kv } });
+
+// 跨站提交直接拒绝
+const crossSite = await walineProxy(proxyCtx(makeRequest('/waline-proxy/api/comment', {
+    method: 'POST', body: { url: '/mod/test', comment: '你好', nick: '小明' }, origin: 'https://evil.example'
+}), createKv()));
+assert.equal(crossSite.status, 403);
+
+// 内容校验
+assert.ok(validateCommentPayload({ url: '/mod/test', comment: '', nick: '小明' }));
+assert.ok(validateCommentPayload({ url: '/other', comment: '你好', nick: '小明' }));
+assert.ok(validateCommentPayload({ url: '/mod/test', comment: '你好', nick: '' }));
+assert.ok(validateCommentPayload({ url: '/mod/test', comment: 'a'.repeat(501), nick: '小明' }));
+assert.ok(validateCommentPayload({ url: '/mod/test', comment: 'http://a.com http://b.com http://c.com', nick: '小明' }));
+assert.ok(validateCommentPayload({ url: '/mod/test', comment: '啊啊啊啊啊啊啊啊啊啊啊啊啊啊啊啊啊啊啊啊', nick: '小明' }));
+assert.equal(validateCommentPayload({ url: '/mod/test', comment: '这个模组真不错', nick: '小明' }), '');
+
+const badBody = await walineProxy(proxyCtx(makeRequest('/waline-proxy/api/comment', {
+    method: 'POST', body: { url: '/mod/test', comment: '', nick: '小明' }
+}), createKv()));
+assert.equal(badBody.status, 400);
+
+const kv = createKv();
+const okComment = await walineProxy(proxyCtx(makeRequest('/waline-proxy/api/comment', {
+    method: 'POST', body: { url: '/mod/test', comment: '这个模组真不错', nick: '小明' }
+}), kv));
+assert.equal(okComment.status, 201);
+assert.equal(upstreamCalls.length, 1);
+assert.ok(upstreamCalls[0].url.startsWith('https://waline-on-worker.a2107478976.workers.dev/api/comment'));
+assert.equal(okComment.headers.get('access-control-allow-origin'), 'https://sfszhmod.pages.dev');
+
+// 15 秒内第二条被限流
+const throttled = await walineProxy(proxyCtx(makeRequest('/waline-proxy/api/comment', {
+    method: 'POST', body: { url: '/mod/test', comment: '第二条评论', nick: '小明' }
+}), kv));
+assert.equal(throttled.status, 429);
+assert.ok(throttled.headers.get('Retry-After'));
+assert.equal(upstreamCalls.length, 1);
+
+// GET 评论列表透传
+const listResp = await walineProxy(proxyCtx(makeRequest('/waline-proxy/api/comment?path=/mod/test'), createKv()));
+assert.equal(listResp.status, 201);
+assert.equal(upstreamCalls[1].options.method, 'GET');
+
+// 关闭登录/管理等其它接口
+const blockedPath = await walineProxy(proxyCtx(makeRequest('/waline-proxy/api/user', { method: 'POST', body: {} }), createKv()));
+assert.equal(blockedPath.status, 404);
+const blockedPut = await walineProxy(proxyCtx(makeRequest('/waline-proxy/api/comment/1', {
+    method: 'PUT', body: { status: 'approved' }
+}), createKv()));
+assert.equal(blockedPut.status, 403);
+const okLike = await walineProxy(proxyCtx(makeRequest('/waline-proxy/api/comment/1', {
+    method: 'PUT', body: { like: true }
+}), createKv()));
+assert.equal(okLike.status, 201);
+
+globalThis.fetch = originalFetch;
+
+/* ---------------- 交流区接口测试 ---------------- */
+function createForumDb() {
+    const state = {
+        posts: [],
+        roles: new Map(),
+        invites: new Map(),
+        config: new Map(),
+        nextId: 1,
+        lastId: 0
+    };
+    const nowText = () => new Date().toISOString().slice(0, 19).replace('T', ' ');
+
+    function normalize(sql) { return sql.replace(/\s+/g, ' ').trim(); }
+
+    function run(sql, params) {
+        const s = normalize(sql);
+        if (/^CREATE /i.test(s)) return {};
+        if (s.startsWith('SELECT role, nick FROM forum_roles')) {
+            const role = state.roles.get(params[0]);
+            return { first: role ? { role: role.role, nick: role.nick } : null };
+        }
+        if (s.startsWith('SELECT value FROM forum_config')) {
+            return { first: state.config.has(params[0]) ? { value: state.config.get(params[0]) } : null };
+        }
+        if (s.startsWith('INSERT INTO forum_config')) {
+            state.config.set(params[0], params[1]);
+            return {};
+        }
+        if (s.startsWith('INSERT INTO forum_roles')) {
+            if (!state.roles.has(params[0])) state.roles.set(params[0], { role: params[1], nick: params[2], created_at: nowText() });
+            else Object.assign(state.roles.get(params[0]), { role: params[1], nick: params[2] });
+            return {};
+        }
+        if (s.startsWith('DELETE FROM forum_roles WHERE user_key')) {
+            state.roles.delete(params[0]);
+            return {};
+        }
+        if (s.startsWith('SELECT * FROM forum_invites WHERE code')) {
+            const inv = state.invites.get(params[0]);
+            return { first: inv && !inv.used_by ? { code: inv.code, role: inv.role } : null };
+        }
+        if (s.startsWith('UPDATE forum_invites SET used_by')) {
+            const inv = state.invites.get(params[1]);
+            if (inv) inv.used_by = params[0];
+            return {};
+        }
+        if (s.startsWith('INSERT INTO forum_invites')) {
+            state.invites.set(params[0], { code: params[0], role: 'admin', created_by: params[1], used_by: null, expires_at: '2999-01-01 00:00:00' });
+            return {};
+        }
+        if (s.startsWith('SELECT code, expires_at FROM forum_invites')) {
+            const inv = state.invites.get(params[0]);
+            return { first: inv ? { code: inv.code, expires_at: inv.expires_at } : null };
+        }
+        if (s.startsWith('SELECT id FROM forum_posts WHERE user_key = ? AND content = ?')) {
+            const found = state.posts.find(p => p.user_key === params[0] && p.content === params[1] && (Date.now() - p._ts) < 120000);
+            return { first: found ? { id: found.id } : null };
+        }
+        if (s.startsWith('INSERT INTO forum_posts')) {
+            const post = {
+                id: state.nextId++, user_key: params[0], nick: params[1], role: params[2],
+                content: params[3], mod_ref: params[4] || '', pinned: 0, created_at: nowText(), _ts: Date.now()
+            };
+            state.posts.push(post);
+            state.lastId = post.id;
+            return {};
+        }
+        if (s.startsWith('SELECT * FROM forum_posts WHERE id = last_insert_rowid()')) {
+            return { first: state.posts.find(p => p.id === state.lastId) || null };
+        }
+        if (s.startsWith('SELECT * FROM forum_posts ORDER BY pinned DESC, id DESC')) {
+            const list = state.posts.slice().sort((a, b) => (b.pinned - a.pinned) || (b.id - a.id));
+            return { all: list.map(p => Object.assign({}, p)) };
+        }
+        if (s.startsWith('SELECT * FROM forum_posts WHERE id = ?')) {
+            const p = state.posts.find(x => x.id === params[0]);
+            return { first: p ? Object.assign({}, p) : null };
+        }
+        if (s.startsWith('SELECT id FROM forum_posts WHERE id = ?')) {
+            const p = state.posts.find(x => x.id === params[0]);
+            return { first: p ? { id: p.id } : null };
+        }
+        if (s.startsWith('DELETE FROM forum_posts WHERE id = ?')) {
+            state.posts = state.posts.filter(p => p.id !== params[0]);
+            return {};
+        }
+        if (s.startsWith('SELECT COUNT(*) as count FROM forum_posts WHERE pinned = 1')) {
+            return { first: { count: state.posts.filter(p => p.pinned && p.id !== params[0]).length } };
+        }
+        if (s.startsWith('UPDATE forum_posts SET pinned = ? WHERE id = ?')) {
+            const p = state.posts.find(x => x.id === params[1]);
+            if (p) p.pinned = params[0];
+            return {};
+        }
+        if (s.startsWith('SELECT user_key, role, nick, created_at FROM forum_roles')) {
+            return { all: [...state.roles.entries()].map(([user_key, v]) => ({ user_key, role: v.role, nick: v.nick, created_at: v.created_at })) };
+        }
+        if (s.startsWith('SELECT user_key, role FROM forum_roles')) {
+            return { all: [...state.roles.entries()].map(([user_key, v]) => ({ user_key, role: v.role })) };
+        }
+        throw new Error('Unhandled SQL: ' + s);
+    }
+
+    function makeStmt(sql, params = []) {
+        return {
+            bind(...p) { return makeStmt(sql, p); },
+            async first() { return run(sql, params).first ?? null; },
+            async all() { return { results: run(sql, params).all || [] }; },
+            async run() { run(sql, params); return { success: true }; }
+        };
+    }
+
+    return {
+        state,
+        prepare(sql) { return makeStmt(sql); },
+        async batch(stmts) { for (const st of stmts) await st.run(); return []; }
+    };
+}
+
+const db = createForumDb();
+const kvEmpty = createKv();
+const forumCtx = (request) => ({ request, env: { SFS_DB: db, SFS: kvEmpty } });
+
+const setupBad = await forumPost(forumCtx(makeRequest('/api/forum', {
+    method: 'POST', body: { action: 'setup', password: '123', nick: '站主' }
+})));
+assert.equal(setupBad.status, 400);
+
+const setupResp = await forumPost(forumCtx(makeRequest('/api/forum', {
+    method: 'POST', body: { action: 'setup', password: 'owner-secret', nick: '站主大人' }
+})));
+assert.equal(setupResp.status, 200);
+const ownerCookie = setupResp.headers.get('set-cookie').split(';')[0];
+const cfgHash = db.state.config.get('owner_hash');
+assert.ok(cfgHash && !cfgHash.includes('owner-secret'), '口令必须哈希保存');
+
+// 第二位访客（新 cookie）
+const guestCookie = 'sfs_uid=guest-001';
+const guestReq = (body, extra = {}) => makeRequest('/api/forum', {
+    method: 'POST', body, headers: Object.assign({ Cookie: guestCookie }, extra.headers || {}), origin: extra.origin === undefined ? 'https://sfszhmod.pages.dev' : extra.origin
+});
+
+// 站主发帖可引用模组
+const ownerPost = await forumPost(forumCtx(makeRequest('/api/forum', {
+    method: 'POST', body: { action: 'post', nick: '随意', content: '站主发的帖子', modRef: 'demo-mod' },
+    headers: { Cookie: ownerCookie }
+})));
+assert.equal(ownerPost.status, 200);
+const ownerPostData = await ownerPost.json();
+assert.equal(ownerPostData.post.role, 'owner');
+assert.equal(ownerPostData.post.modRef, 'demo-mod');
+assert.equal(ownerPostData.post.canPin, true);
+
+// 普通访客不能删除/置顶，不能改站主设置
+const guestDeleteOwner = await forumPost(forumCtx(guestReq({ action: 'delete', id: ownerPostData.post.id })));
+assert.equal(guestDeleteOwner.status, 403);
+const guestPin = await forumPost(forumCtx(guestReq({ action: 'pin', id: ownerPostData.post.id, pinned: true })));
+assert.equal(guestPin.status, 403);
+const guestNotice = await forumPost(forumCtx(guestReq({ action: 'notice', notice: '广告' })));
+assert.equal(guestNotice.status, 403);
+
+// 访客发帖、冷却、限制
+const guestPost = await forumPost(forumCtx(guestReq({ action: 'post', nick: '路人甲', content: '模组很好玩！' })));
+assert.equal(guestPost.status, 200);
+const guestPostData = await guestPost.json();
+assert.equal(guestPostData.post.role, 'user');
+const guestPostTooFast = await forumPost(forumCtx(guestReq({ action: 'post', nick: '路人甲', content: '再来一条' })));
+assert.equal(guestPostTooFast.status, 429);
+
+// 内容校验
+const longPost = await forumPost(forumCtx(guestReq({ action: 'post', nick: '路人甲', content: '字'.repeat(301) })));
+assert.equal(longPost.status, 400);
+
+// 跨站写入被拒
+const crossOriginPost = await forumPost(forumCtx(guestReq({ action: 'post', nick: '坏人', content: '跨站' }, { origin: 'https://evil.example' })));
+assert.equal(crossOriginPost.status, 403);
+
+// 站主生成邀请码 -> 第二位访客兑换成管理员
+const inviteResp = await forumPost(forumCtx(makeRequest('/api/forum', {
+    method: 'POST', body: { action: 'invite' }, headers: { Cookie: ownerCookie }
+})));
+assert.equal(inviteResp.status, 200);
+const { code } = await inviteResp.json();
+assert.match(code, /^[A-Z0-9]{8}$/);
+
+const redeemResp = await forumPost(forumCtx(guestReq({ action: 'redeem', code, nick: '管理员小助手' })));
+assert.equal(redeemResp.status, 200);
+const afterRedeem = await (await forumGet(forumCtx(makeRequest('/api/forum', { headers: { Cookie: guestCookie } })))).json();
+assert.equal(afterRedeem.me.role, 'admin');
+
+// 管理员可以置顶/删除访客帖子，但不能删除站主帖子，也不能动站主设置
+const pinResp = await forumPost(forumCtx(guestReq({ action: 'pin', id: guestPostData.post.id, pinned: true })));
+assert.equal(pinResp.status, 200);
+const adminDeleteOwner = await forumPost(forumCtx(guestReq({ action: 'delete', id: ownerPostData.post.id })));
+assert.equal(adminDeleteOwner.status, 403);
+const adminInvite = await forumPost(forumCtx(guestReq({ action: 'invite' })));
+assert.equal(adminInvite.status, 403);
+const adminDeleteGuest = await forumPost(forumCtx(guestReq({ action: 'delete', id: guestPostData.post.id })));
+assert.equal(adminDeleteGuest.status, 200);
+
+// 站主设置公告
+const noticeResp = await forumPost(forumCtx(makeRequest('/api/forum', {
+    method: 'POST', body: { action: 'notice', notice: '欢迎来交流区聊天' }, headers: { Cookie: ownerCookie }
+})));
+assert.equal(noticeResp.status, 200);
+const listData = await (await forumGet(forumCtx(makeRequest('/api/forum')))).json();
+assert.equal(listData.notice, '欢迎来交流区聊天');
+assert.equal(listData.hasOwner, true);
+assert.equal(listData.posts.length, 1);
+assert.equal(listData.posts[0].nick, '站主大人');
+assert.equal(listData.posts[0].canDelete, false);
+
+// 站主查看成员并移除管理员
+const rolesResp = await forumPost(forumCtx(makeRequest('/api/forum', {
+    method: 'POST', body: { action: 'admins' }, headers: { Cookie: ownerCookie }
+})));
+const rolesData = await rolesResp.json();
+assert.equal(rolesData.roles.length, 2);
+const guestRole = rolesData.roles.find(r => r.role === 'admin');
+const ownerRole = rolesData.roles.find(r => r.role === 'owner');
+assert.equal(ownerRole.self, true);
+const revokeOwner = await forumPost(forumCtx(makeRequest('/api/forum', {
+    method: 'POST', body: { action: 'revoke', id: ownerRole.id }, headers: { Cookie: ownerCookie }
+})));
+assert.equal(revokeOwner.status, 400);
+const revokeGuest = await forumPost(forumCtx(makeRequest('/api/forum', {
+    method: 'POST', body: { action: 'revoke', id: guestRole.id }, headers: { Cookie: ownerCookie }
+})));
+assert.equal(revokeGuest.status, 200);
+const afterRevoke = await (await forumGet(forumCtx(makeRequest('/api/forum', { headers: { Cookie: guestCookie } })))).json();
+assert.equal(afterRevoke.me.role, 'user');
+
+// 再次设置站主应被拒绝
+const secondSetup = await forumPost(forumCtx(guestReq({ action: 'setup', password: 'another-secret' })));
+assert.equal(secondSetup.status, 409);
+
+// 口令错误无法登录
+const wrongLogin = await forumPost(forumCtx(guestReq({ action: 'login', password: 'wrong-secret' })));
+assert.equal(wrongLogin.status, 403);
+
+console.log('Comment and forum tests passed.');

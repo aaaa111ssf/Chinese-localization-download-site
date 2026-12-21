@@ -57,7 +57,7 @@
     <link rel="icon" type="image/png" sizes="192x192" href="android-chrome-192x192.png">
     <link rel="icon" type="image/png" sizes="512x512" href="android-chrome-512x512.png">
     
-    <link rel="stylesheet" href="style.min.css?v=20261215-1">
+    <link rel="stylesheet" href="style.min.css?v=20261221-2">
     <!-- 结构化数据：WebSite + SearchAction -->
     <script type="application/ld+json">
     {
@@ -155,6 +155,10 @@
                 <a href="#tools" class="nav-item" data-page="tools">
                     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M4 3h6v6H4zm10 0h6v6h-6zM4 14h6v6H4zm10 0h6v6h-6z"/></svg>
                     <span>工具</span>
+                </a>
+                <a href="#forum" class="nav-item" data-page="forum">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5a8.4 8.4 0 0 1-9 8 9.5 9.5 0 0 1-4-.9L3 20l1.4-4A8.4 8.4 0 0 1 3 11.5a8.4 8.4 0 0 1 9-8 8.4 8.4 0 0 1 9 8Z"></path><path d="M8.5 11h7M8.5 14.5h4"></path></svg>
+                    <span>交流</span>
                 </a>
                 <a href="#about" class="nav-item" data-page="about">
                     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="16" x2="12" y2="12"></line><line x1="12" y1="8" x2="12.01" y2="8"></line></svg>
@@ -406,6 +410,40 @@
             </div>
         </section>
 
+        <!-- 交流区 -->
+        <section class="forum-page" id="forumPage" hidden aria-labelledby="forumTitle">
+            <div class="forum-head">
+                <div>
+                    <h2 id="forumTitle">交流区</h2>
+                    <p class="forum-sub">聊聊模组、分享玩法，发帖时可以引用模组卡片。</p>
+                </div>
+                <div class="forum-head-actions">
+                    <span class="forum-role-badge" id="forumRoleBadge" hidden></span>
+                    <button type="button" class="forum-manage-btn" id="forumManageBtn">管理设置</button>
+                </div>
+            </div>
+            <div class="forum-notice" id="forumNotice" hidden></div>
+
+            <div class="forum-composer">
+                <div class="forum-composer-row">
+                    <label class="forum-nick-field">
+                        <span>昵称</span>
+                        <input type="text" id="forumNick" maxlength="16" placeholder="怎么称呼你" autocomplete="nickname">
+                    </label>
+                    <button type="button" class="forum-ref-btn" id="forumRefBtn">引用模组卡片</button>
+                </div>
+                <div class="forum-ref-preview" id="forumRefPreview" hidden></div>
+                <textarea id="forumContent" class="forum-editor" maxlength="500" rows="3" placeholder="说点什么…（友善发言，链接不超过 2 个）"></textarea>
+                <div class="forum-composer-foot">
+                    <span class="forum-counter" id="forumCounter">0 / 300</span>
+                    <button type="button" class="forum-submit-btn" id="forumSubmitBtn">发布</button>
+                </div>
+            </div>
+
+            <div class="forum-list" id="forumList" aria-live="polite"></div>
+            <div class="forum-empty" id="forumEmpty" hidden>还没有帖子，来发第一条吧。</div>
+        </section>
+
         <!-- 无结果提示 -->
         <div class="no-results" id="noResults" aria-live="polite"></div>
 
@@ -450,6 +488,33 @@
             </button>
             <!-- 内容由 app.js 按 data/sponsor.json 渲染，改文案不用动代码 -->
             <div id="sponsorBody"></div>
+        </div>
+    </div>
+
+    <!-- 交流区：引用模组卡片选择器 -->
+    <div class="forum-picker-overlay" id="forumPickerOverlay" onclick="if(event.target===this)closeForumPicker()">
+        <div class="forum-picker-box" role="dialog" aria-modal="true" aria-labelledby="forumPickerTitle">
+            <div class="forum-panel-head">
+                <h3 id="forumPickerTitle">引用模组卡片</h3>
+                <button type="button" class="forum-panel-close" aria-label="关闭" onclick="closeForumPicker()">
+                    <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+                </button>
+            </div>
+            <input type="search" id="forumPickerSearch" class="forum-picker-search" placeholder="搜索模组名称、作者或标签" aria-label="搜索要引用的模组">
+            <div class="forum-picker-list" id="forumPickerList"></div>
+        </div>
+    </div>
+
+    <!-- 交流区：管理设置面板 -->
+    <div class="forum-manage-overlay" id="forumManageOverlay" onclick="if(event.target===this)closeForumManage()">
+        <div class="forum-manage-box" role="dialog" aria-modal="true" aria-labelledby="forumManageTitle">
+            <div class="forum-panel-head">
+                <h3 id="forumManageTitle">管理设置</h3>
+                <button type="button" class="forum-panel-close" aria-label="关闭" onclick="closeForumManage()">
+                    <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+                </button>
+            </div>
+            <div class="forum-manage-body" id="forumManageBody"></div>
         </div>
     </div>
 
@@ -889,7 +954,7 @@
     <!-- ============================================
          JavaScript
          ============================================ -->
-    <script src="app.min.js?v=20261215-1" defer></script>
+    <script src="app.min.js?v=20261221-2" defer></script>
 
     <!-- 注册 Service Worker -->
     <script>

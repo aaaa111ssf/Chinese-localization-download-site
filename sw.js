@@ -1,7 +1,7 @@
-const CACHE_VERSION = 'sfs-v23-20261215';
+const CACHE_VERSION = 'sfs-v24-20261221';
 // 首次访问也能保留首页运行需要的文件。图片和可选内容只在访问后缓存。
 const PRECACHE = [
-  '/', '/style.min.css?v=20261215-1', '/app.min.js?v=20261215-1',
+  '/', '/style.min.css?v=20261221-2', '/app.min.js?v=20261221-2',
   '/data/data.json?v=20261215-1', '/android-chrome-192x192.png'
 ];
 
@@ -25,7 +25,7 @@ self.addEventListener('activate', event => {
 self.addEventListener('fetch', event => {
   const request = event.request;
   const url = new URL(request.url);
-  if (request.method !== 'GET' || url.origin !== self.location.origin || url.pathname.startsWith('/api/')) return;
+  if (request.method !== 'GET' || url.origin !== self.location.origin || url.pathname.startsWith('/api/') || url.pathname.startsWith('/waline-proxy/')) return;
 
   // 同一个首页按搜索词复用缓存。独立详情页和其他资源仍按各自地址区分。
   const home = url.pathname === '/' || url.pathname === '/index.html';

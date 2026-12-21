@@ -82,8 +82,43 @@ commentRoutes.post("/", async (c) => {
 		return c.json({ errno: 1, errmsg: "ua is too long (max 1024 chars)" }, 400);
 	}
 
+	// 防刷屏：去掉首尾空白后检查长度、链接数和复读内容
+	const trimmedComment = comment.trim();
+	if ([...trimmedComment].length < 1 || [...trimmedComment].length > 500) {
+		return c.json({ errno: 1, errmsg: "评论内容需在 1 到 500 字之间" }, 400);
+	}
+	if ((trimmedComment.match(/https?:\/\//gi) || []).length > 2) {
+		return c.json({ errno: 1, errmsg: "评论里的链接太多了（最多 2 个）" }, 400);
+	}
+	if (/([\s\S])\1{19,}/.test(trimmedComment)) {
+		return c.json({ errno: 1, errmsg: "不要连续刷同一个字哦" }, 400);
+	}
+	if (!/^\/mod\/[\p{L}\p{N}-]{1,160}$/u.test(String(url))) {
+		return c.json({ errno: 1, errmsg: "只能评论本站模组页面" }, 400);
+	}
+
 	const ip = c.req.header("CF-Connecting-IP") || "";
 	const userInfo = c.get("userInfo");
+
+	// 同一 IP 十分钟内最多 8 条，相同内容不许重复发（管理员不受限）
+	if (!userInfo && ip) {
+		const flood = await c.env.DB.prepare(
+			"SELECT COUNT(*) as count FROM wl_Comment WHERE ip = ? AND insertedAt >= datetime('now', '-10 minutes')",
+		)
+			.bind(ip)
+			.first();
+		if (((flood?.count as number) || 0) >= 8) {
+			return c.json({ errno: 1, errmsg: "评论发得太频繁，请稍后再试" }, 429);
+		}
+		const dup = await c.env.DB.prepare(
+			"SELECT id FROM wl_Comment WHERE ip = ? AND orig = ? AND insertedAt >= datetime('now', '-10 minutes') LIMIT 1",
+		)
+			.bind(ip, trimmedComment)
+			.first();
+		if (dup) {
+			return c.json({ errno: 1, errmsg: "请勿重复发布相同内容" }, 429);
+		}
+	}
 
 	// Determine initial status:
 	// - comment_default_status setting: anonymous users
@@ -112,7 +147,7 @@ commentRoutes.post("/", async (c) => {
 	}
 
 	// Render markdown to HTML
-	const renderedComment = renderMarkdown(comment);
+	const renderedComment = renderMarkdown(trimmedComment);
 
 	const result = await c.env.DB.prepare(
 		`INSERT INTO wl_Comment (user_id, comment, orig, ip, link, mail, nick, pid, rid, sticky, status, "like", ua, url)
@@ -121,7 +156,7 @@ commentRoutes.post("/", async (c) => {
 		.bind(
 			userInfo?.objectId ?? null,
 			renderedComment,
-			comment,
+			trimmedComment,
 			ip,
 			link || "",
 			userInfo?.email || mail || "",
@@ -150,7 +185,7 @@ commentRoutes.post("/", async (c) => {
 				db: c.env.DB,
 				env: c.env,
 				commentId,
-				commentText: comment,
+				commentText: trimmedComment,
 				nick: nick || "",
 				mail: userInfo?.email || mail || "",
 				ip,
@@ -824,13 +859,15 @@ async function formatComment(
 		status: row.status,
 		like: row.like ?? 0,
 		url: row.url,
-		pid: row.pid,
-		rid: row.rid,
 		sticky: Boolean(row.sticky),
 		user_id: row.user_id,
 		type: user?.type || (row.user_id ? "guest" : ""),
 		label: user?.label || "",
 	};
+
+	// 根评论不返回 pid/rid，否则前端会把新评论当成回复而找不到父级
+	if (row.pid != null) result.pid = row.pid;
+	if (row.rid != null) result.rid = row.rid;
 
 	if (isAdmin) {
 		result.mail = mail;

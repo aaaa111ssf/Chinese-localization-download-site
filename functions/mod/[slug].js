@@ -115,6 +115,7 @@ ${cover ? `<meta property="og:image" content="${esc(cover)}">` : ''}
 <meta name="twitter:card" content="summary_large_image">
 ${cover ? `<meta name="twitter:image" content="${esc(cover)}">` : ''}
 <script type="application/ld+json">${jsonLd}</script>
+<link rel="stylesheet" href="/waline/waline.css">
 <style>
 *{margin:0;padding:0;box-sizing:border-box}
 body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;background:#fff;color:#111;line-height:1.6;-webkit-font-smoothing:antialiased}
@@ -162,6 +163,30 @@ body{background:#f4f6f9;overflow-wrap:anywhere}
 .btn{min-height:44px;font-family:inherit}.dep-link{min-height:40px;display:inline-flex;align-items:center}.star-wrap{border:0;background:none;cursor:pointer;width:38px;height:42px;padding:0}.star-wrap svg{width:38px;height:42px;padding:6px}.star-fill{pointer-events:none}
 @media(max-width:600px){.hero h1{font-size:21px}.hero,.section{padding:16px}.btn,.btn-dl{min-width:0;flex:1 1 auto;padding:10px 12px;font-size:14px}.actions,.meta{gap:7px}.meta .m{padding:4px 8px}.mod-gallery{grid-template-columns:1fr}.dep-row{padding:10px;gap:8px}.rating-info{gap:8px}.stars{gap:0}}
 @media(prefers-color-scheme:dark){body{background:#101216;color:#eee}.hero,.section{background:#191b20;border-color:#383d46}.section h2,.rating-num,.rating-msg,.dep-row strong{color:#fff;border-color:#383d46}.back,.desc,.meta,.rating-count,.dep-tip,.dep-row span,.feedback a{color:#c2cbd9}.meta .m,.tags span,.dep-row{color:#dce4f0;background:#262c36;border-color:#393f4b}.star-svg-base{fill:#505664}.star-svg-fill{fill:#f2bc4a}.btn-dl,.dep-link{background:#dfebff;color:#162334}}
+/* 评论区与动效 */
+.go-forum{margin-left:10px;font-size:13px;font-weight:600;color:#145aa6;text-decoration:none;vertical-align:middle}
+.go-forum:hover{text-decoration:underline;text-underline-offset:3px}
+.waline-wrap{min-height:80px}
+.comment-loading{color:#8a94a6;font-size:13px;padding:12px 0}
+#waline [data-waline]{--waline-theme-color:#111;--waline-active-color:#111;--waline-color:#263142;--waline-bg-color:#fff;--waline-bg-color-light:#f4f6f9;--waline-bg-color-hover:#eef1f6;--waline-border-color:#dfe4ed;--waline-info-bg-color:#f2f4f8;--waline-info-color:#7a8598;--waline-light-grey:#8b95a5;--waline-dark-grey:#4d586b;--waline-disable-bg-color:#eef1f6;--waline-disable-color:#9aa4b4;--waline-border:1px solid #dfe4ed;--waline-box-shadow:none;font-size:14px}
+#waline [data-waline] *{box-sizing:border-box}
+#waline .wl-panel{margin:0;border-radius:12px;background:#fbfcfe;box-shadow:none}
+#waline .wl-editor,#waline .wl-input{font-family:inherit}
+#waline .wl-btn{border-radius:8px;font-weight:600}
+#waline .wl-card{border-bottom:1px dashed #e5e9f0}
+#waline .wl-card .wl-nick,#waline .wl-count{color:inherit}
+#waline .wl-card-item{animation:pageEnter .3s cubic-bezier(.22,1,.36,1) both}
+@media(prefers-color-scheme:dark){
+#waline [data-waline]{--waline-theme-color:#fff;--waline-active-color:#fff;--waline-white:#111;--waline-color:#d9e1ee;--waline-bg-color:#1b1e24;--waline-bg-color-light:#262a33;--waline-bg-color-hover:#2d323d;--waline-border-color:#3a4150;--waline-info-bg-color:#262a33;--waline-info-color:#9aa6ba;--waline-light-grey:#8a95a8;--waline-dark-grey:#b6c1d2;--waline-disable-bg-color:#2a2f39;--waline-disable-color:#7b8698;--waline-border:1px solid #3a4150}
+#waline .wl-panel{background:#1b1e24}
+#waline .wl-card{border-color:#333b49}
+}
+@keyframes pageEnter{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+.section,.hero{animation:pageEnter .32s cubic-bezier(.22,1,.36,1) both}
+.btn,.dep-link,.mod-gallery img{transition:transform .25s cubic-bezier(.22,1,.36,1),background-color .2s,color .2s,border-color .2s}
+.btn:hover,.dep-link:hover{transform:translateY(-2px)}
+.mod-gallery img:hover{transform:scale(1.02)}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 </style>
 </head>
 <body>
@@ -199,11 +224,20 @@ body{background:#f4f6f9;overflow-wrap:anywhere}
         </div>
         <div class="rating-msg" id="ratingMsg" role="status"></div>
     </div>
+
+    <div class="section" id="commentSection">
+        <h2>评论交流 <a class="go-forum" href="/#forum">去交流区发帖</a></h2>
+        <div id="waline" class="waline-wrap"><div class="comment-loading">评论加载中...</div></div>
+    </div>
 </div>
 
+<!-- waline.js 是 ES Module，必须用 type="module" 加载 -->
+<script src="/waline/waline-loader.js" type="module"></script>
 <script>
 const MOD_NAME = ${JSON.stringify(file.name)};
+const MOD_SLUG = ${JSON.stringify(slug)};
 const PAGE_URL = ${JSON.stringify(pageUrl)};
+const WALINE_SERVER = ${JSON.stringify(origin + '/waline-proxy')};
 
 /* 评分（双层半星，参考 sfs-cn-mod） */
 function makeStarSvg(cls) {
@@ -295,6 +329,85 @@ document.querySelectorAll('[data-download]').forEach(link => link.addEventListen
         cache: 'no-store'
     }).catch(() => {});
 }));
+
+/* 评论区（Waline）+ 本地防刷限制 */
+(function(){
+    let instance = null;
+    let pending = false;
+    const COOLDOWN = 15000;
+    const MAX_LEN = 500;
+    function toast(msg){
+        let t = document.getElementById('pageToast');
+        if (!t) {
+            t = document.createElement('div');
+            t.id = 'pageToast';
+            t.style.cssText = 'position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#222;color:#fff;padding:9px 16px;border-radius:10px;font-size:13px;z-index:9999;transition:opacity .25s;opacity:0;pointer-events:none;max-width:86vw;text-align:center';
+            document.body.appendChild(t);
+        }
+        t.textContent = msg;
+        t.style.opacity = '1';
+        clearTimeout(t._timer);
+        t._timer = setTimeout(function(){ t.style.opacity = '0'; }, 2200);
+    }
+    function checkText(text){
+        const s = String(text || '').trim();
+        if (!s) return '评论内容不能为空';
+        if (Array.from(s).length > MAX_LEN) return '评论最多 ' + MAX_LEN + ' 字';
+        if ((s.match(/https?:\\/\\//gi) || []).length > 2) return '评论里的链接太多了（最多 2 个）';
+        if (/([\\s\\S])\\1{19,}/.test(s)) return '不要连续刷同一个字哦';
+        return '';
+    }
+    function bindGuards(){
+        const box = document.getElementById('waline');
+        if (!box || box.dataset.guard === '1') return;
+        box.dataset.guard = '1';
+        box.addEventListener('click', function(e){
+            const btn = e.target.closest('.wl-btn.primary');
+            if (!btn || btn.disabled) return;
+            const editor = box.querySelector('.wl-editor');
+            const err = checkText(editor ? editor.value : '');
+            if (err) { e.preventDefault(); e.stopImmediatePropagation(); toast(err); return; }
+            let last = 0;
+            try { last = Number(localStorage.getItem('sfs_comment_last_at')) || 0; } catch (x) {}
+            const wait = COOLDOWN - (Date.now() - last);
+            if (wait > 0) { e.preventDefault(); e.stopImmediatePropagation(); toast('发得太快啦，' + Math.ceil(wait / 1000) + ' 秒后再试'); return; }
+            try { localStorage.setItem('sfs_comment_last_at', String(Date.now())); } catch (x) {}
+            pending = true;
+            toast('评论发送中...');
+            setTimeout(function(){ pending = false; }, 8000);
+        }, true);
+        let prev = box.querySelectorAll('.wl-card-item').length;
+        new MutationObserver(function(){
+            const cards = box.querySelectorAll('.wl-card-item');
+            if (cards.length > prev) {
+                prev = cards.length;
+                if (pending) { pending = false; toast('评论发布成功'); }
+            } else if (cards.length < prev) prev = cards.length;
+        }).observe(box, { childList: true, subtree: true });
+    }
+    function init(){
+        if (!window.Waline || typeof window.Waline.init !== 'function') {
+            setTimeout(init, 200);
+            return;
+        }
+        const loading = document.querySelector('#waline .comment-loading');
+        if (loading) loading.remove();
+        try {
+            instance = window.Waline.init({
+                el: '#waline', serverURL: WALINE_SERVER, path: '/mod/' + MOD_SLUG,
+                lang: 'zh-CN', reaction: false, pageview: false, dark: 'auto', emoji: false,
+                search: false, imageUploader: false, tex: false, login: 'disable', noCopyright: true, noRss: true,
+                meta: ['nick'], requiredMeta: ['nick'], wordLimit: [0, MAX_LEN],
+                pageSize: 10, commentSorting: 'latest'
+            });
+            setTimeout(bindGuards, 0);
+        } catch (e) {
+            const box = document.getElementById('waline');
+            if (box) box.innerHTML = '<div class="comment-loading">评论加载失败，请刷新重试</div>';
+        }
+    }
+    init();
+})();
 
 </script>
 </body>

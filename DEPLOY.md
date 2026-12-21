@@ -1,6 +1,6 @@
 # SFS 汉化模组下载中心 - 部署指南
 
-本文档指导你部署主站到 Cloudflare Pages，并初始化 D1 数据库以启用评分 / 下载记录 / 收藏统计功能（评论区已移除）。
+本文档指导你部署主站到 Cloudflare Pages，并初始化 D1 数据库以启用评分 / 下载记录 / 收藏统计 / 评论区 / 交流区功能。
 
 ## 前置条件
 
@@ -106,3 +106,24 @@ npx wrangler pages deploy . --project-name sfszhmod
 
 - 确认 `data/data.json` 中对应模组已填写 `heat` 字段（支持 `12.5万`、`125000` 等格式）
 - 确认首页下拉已选择"热力值"
+
+
+## 评论区与交流区说明（2026-12 新增）
+
+### 评论区（模组详情弹窗 + 独立详情页）
+- 前端使用本地 `waline/` 资源，请求走 `/waline-proxy` 代理到 Waline Worker（`https://waline-on-worker.a2107478976.workers.dev`）。
+- 代理层（`functions/waline-proxy/[[path]].js`）已加：同源校验、只放行评论读写接口、昵称/长度/链接/复读校验、按 IP 限流（15 秒 1 条、10 分钟 8 条、每天 60 条）、点赞限流。
+- 前端已加：15 秒冷却、字数/链接/复读校验、提交中提示。
+- Worker 侧（`waline-worker/`）也补了长度/链接/复读检查和同 IP 10 分钟频率限制，并修复根评论 `pid/rid` 字段导致新评论不显示的问题。**要让 Worker 侧改动生效，需要在 `waline-worker` 目录重新执行 `npx wrangler deploy`**；只部署主站时代理层防护也会立即生效。
+
+### 交流区（新分栏「交流」）
+- 接口：`functions/api/forum.js`（GET 拉取帖子/身份/公告；POST 执行发帖、置顶、删除、站主设置等）。
+- 数据表：`migrations/0002_forum.sql`（`forum_posts` / `forum_roles` / `forum_invites` / `forum_config`）。接口首次访问会自动建表，也可以手动执行：
+  ```bash
+  npx wrangler d1 execute sfs-db --remote --file=./migrations/0002_forum.sql
+  ```
+- 权限：
+  - 站主：首次在「交流 → 管理设置」设置昵称和口令（至少 6 位）后获得；可置顶/删除任意帖子、发公告、生成 24 小时有效的一次性管理员邀请码、移除管理员。
+  - 管理员：在「管理设置 → 激活管理员邀请码」输入站主给的邀请码获得；可置顶（最多 3 条）和删除帖子，不能删除站主的帖子或修改站主设置。
+  - 游客：可发帖（带昵称，15 秒冷却、10 分钟最多 6 条、重复内容拦截）并引用模组卡片；帖子里点击引用的模组卡片可直达模组详情。
+- 资源版本已更新到 `20261221-2`，`sw.js` 缓存版本 `sfs-v24-20261221`，并跳过 `/waline-proxy/` 缓存。

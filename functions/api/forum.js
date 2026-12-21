@@ -1,0 +1,382 @@
+// 交流区接口：发帖、引用模组、置顶/删除、站主与管理员权限
+// GET  /api/forum        -> { posts, me, notice, hasOwner }
+// POST /api/forum { action, ... }
+import { consumeRateLimit, ensureUserCookie, getUserKey, isSameOriginWrite, json } from '../_lib.js';
+
+const MAX_BODY_BYTES = 8192;
+const USER_MAX_LENGTH = 300;
+const STAFF_MAX_LENGTH = 500;
+const MAX_PINNED = 3;
+const ROLE_LABELS = { owner: '站主', admin: '管理员', user: '游客' };
+
+const SCHEMA_STATEMENTS = [
+    `CREATE TABLE IF NOT EXISTS forum_posts (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, user_key TEXT NOT NULL, nick TEXT NOT NULL,
+      role TEXT NOT NULL DEFAULT 'user', content TEXT NOT NULL, mod_ref TEXT NOT NULL DEFAULT '',
+      pinned INTEGER NOT NULL DEFAULT 0, created_at TEXT DEFAULT (datetime('now'))
+    )`,
+    'CREATE INDEX IF NOT EXISTS idx_forum_posts_created ON forum_posts(pinned DESC, id DESC)',
+    'CREATE INDEX IF NOT EXISTS idx_forum_posts_user ON forum_posts(user_key)',
+    `CREATE TABLE IF NOT EXISTS forum_roles (
+      user_key TEXT PRIMARY KEY, role TEXT NOT NULL, nick TEXT NOT NULL DEFAULT '',
+      created_at TEXT DEFAULT (datetime('now'))
+    )`,
+    `CREATE TABLE IF NOT EXISTS forum_invites (
+      code TEXT PRIMARY KEY, role TEXT NOT NULL DEFAULT 'admin', created_by TEXT,
+      used_by TEXT, expires_at TEXT, created_at TEXT DEFAULT (datetime('now'))
+    )`,
+    `CREATE TABLE IF NOT EXISTS forum_config (key TEXT PRIMARY KEY, value TEXT)`
+];
+let schemaReady = false;
+
+async function ensureSchema(db) {
+    if (schemaReady) return;
+    if (typeof db.batch === 'function') {
+        await db.batch(SCHEMA_STATEMENTS.map(sql => db.prepare(sql)));
+    } else {
+        for (const sql of SCHEMA_STATEMENTS) await db.prepare(sql).run();
+    }
+    schemaReady = true;
+}
+
+function countChars(text) {
+    return Array.from(String(text || '')).length;
+}
+
+function shortHash(value) {
+    let hash = 0;
+    const str = String(value || '');
+    for (let i = 0; i < str.length; i++) hash = ((hash << 5) - hash + str.charCodeAt(i)) | 0;
+    return (hash >>> 0).toString(36);
+}
+
+function toHex(buffer) {
+    return Array.from(new Uint8Array(buffer)).map(b => b.toString(16).padStart(2, '0')).join('');
+}
+
+async function sha256(text) {
+    const data = new TextEncoder().encode(text);
+    return toHex(await crypto.subtle.digest('SHA-256', data));
+}
+
+async function hashPassword(password, salt) {
+    return sha256(salt + ':' + password);
+}
+
+function makeSalt() {
+    const bytes = new Uint8Array(12);
+    crypto.getRandomValues(bytes);
+    return Array.from(bytes).map(b => b.toString(16).padStart(2, '0')).join('');
+}
+
+async function makeInviteCode() {
+    const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    const bytes = new Uint8Array(8);
+    crypto.getRandomValues(bytes);
+    return Array.from(bytes).map(b => alphabet[b % alphabet.length]).join('');
+}
+
+function formatPost(row, me, myKey) {
+    const role = ['owner', 'admin'].includes(row.role) ? row.role : 'user';
+    const isOwner = me.role === 'owner';
+    const isStaff = isOwner || me.role === 'admin';
+    return {
+        id: row.id,
+        nick: row.nick,
+        role,
+        roleLabel: ROLE_LABELS[role],
+        content: row.content,
+        modRef: row.mod_ref || '',
+        pinned: Boolean(row.pinned),
+        createdAt: row.created_at || '',
+        mine: row.user_key === myKey,
+        canDelete: isOwner || (me.role === 'admin' && role !== 'owner'),
+        canPin: isStaff
+    };
+}
+
+function validatePost(nick, content, modRef, maxLength) {
+    const cleanNick = String(nick || '').trim();
+    const cleanContent = String(content || '').trim();
+    const cleanRef = String(modRef || '').trim();
+    if (!cleanNick) return { error: '请先填写昵称' };
+    if (countChars(cleanNick) > 16) return { error: '昵称最多 16 个字' };
+    if (/[\u0000-\u001f\u007f]/.test(cleanNick)) return { error: '昵称包含非法字符' };
+    if (!cleanContent) return { error: '说点什么再发布吧' };
+    if (countChars(cleanContent) > maxLength) return { error: '内容最多 ' + maxLength + ' 字' };
+    if ((cleanContent.match(/https?:\/\//gi) || []).length > 2) return { error: '内容里的链接太多了（最多 2 个）' };
+    if (/([\s\S])\1{19,}/.test(cleanContent)) return { error: '不要连续刷同一个字哦' };
+    if (cleanRef && !/^[\p{L}\p{N}-]{1,160}$/u.test(cleanRef)) return { error: '引用的模组不合法' };
+    return { nick: cleanNick, content: cleanContent, modRef: cleanRef };
+}
+
+async function readRole(db, userKey) {
+    const row = await db.prepare('SELECT role, nick FROM forum_roles WHERE user_key = ?').bind(userKey).first();
+    if (row && ['owner', 'admin'].includes(row.role)) return { role: row.role, nick: row.nick || '' };
+    return { role: 'user', nick: '' };
+}
+
+async function getConfig(db, key) {
+    const row = await db.prepare('SELECT value FROM forum_config WHERE key = ?').bind(key).first();
+    return row ? String(row.value || '') : '';
+}
+
+async function setConfig(db, key, value) {
+    await db.prepare(
+        `INSERT INTO forum_config (key, value) VALUES (?, ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value`
+    ).bind(key, value).run();
+}
+
+async function upsertRole(db, userKey, role, nick) {
+    await db.prepare(
+        `INSERT INTO forum_roles (user_key, role, nick, created_at) VALUES (?, ?, ?, datetime('now'))
+         ON CONFLICT(user_key) DO UPDATE SET role = excluded.role, nick = excluded.nick`
+    ).bind(userKey, role, nick || '').run();
+}
+
+function getRequestKey(request, cookie) {
+    return getUserKey(request, cookie || '');
+}
+
+async function handleGet(context) {
+    const { SFS_DB } = context.env;
+    if (!SFS_DB) return json({ error: '数据库未绑定（SFS_DB）' }, { status: 503 }, context.request);
+    await ensureSchema(SFS_DB);
+    const meKey = getRequestKey(context.request);
+    const me = await readRole(SFS_DB, meKey);
+    const postsResult = await SFS_DB.prepare(
+        'SELECT * FROM forum_posts ORDER BY pinned DESC, id DESC LIMIT 100'
+    ).all();
+    const posts = (postsResult.results || []).map(row => formatPost(row, me, meKey));
+    const ownerHash = await getConfig(SFS_DB, 'owner_hash');
+    const notice = await getConfig(SFS_DB, 'notice');
+    return json({
+        posts,
+        me: { role: me.role, roleLabel: ROLE_LABELS[me.role], nick: me.nick },
+        notice,
+        hasOwner: Boolean(ownerHash)
+    }, { 'Cache-Control': 'no-store' }, context.request);
+}
+
+async function handlePost(context) {
+    if (!isSameOriginWrite(context.request)) {
+        return json({ error: '仅允许由本站页面操作' }, { status: 403 }, context.request);
+    }
+    const { SFS_DB } = context.env;
+    if (!SFS_DB) return json({ error: '数据库未绑定（SFS_DB）' }, { status: 503 }, context.request);
+    await ensureSchema(SFS_DB);
+
+    const declared = Number(context.request.headers.get('Content-Length') || 0);
+    if (declared > MAX_BODY_BYTES) return json({ error: '提交内容太长' }, { status: 413 }, context.request);
+    let body;
+    try {
+        body = await context.request.json();
+    } catch (e) {
+        return json({ error: '无效的 JSON' }, { status: 400 }, context.request);
+    }
+    if (!body || typeof body.action !== 'string') return json({ error: '缺少操作类型' }, { status: 400 }, context.request);
+
+    const action = body.action;
+    const cookie = ensureUserCookie(context.request);
+    const myKey = getRequestKey(context.request, cookie || '');
+    const withCookie = (headers) => {
+        const out = Object.assign({ 'Cache-Control': 'no-store' }, headers || {});
+        if (cookie) out['Set-Cookie'] = cookie;
+        return out;
+    };
+
+    // 登录/设置口令限制更严，防止爆破
+    if (action === 'setup' || action === 'login') {
+        const rate = await consumeRateLimit(context, 'forum-auth', 60, 8);
+        if (!rate.allowed) {
+            return json({ error: '操作过于频繁，请稍后再试' }, { status: 429, 'Retry-After': String(rate.retryAfter) }, context.request);
+        }
+    }
+
+    const me = await readRole(SFS_DB, myKey);
+
+    if (action === 'setup') {
+        const existing = await getConfig(SFS_DB, 'owner_hash');
+        if (existing) return json({ error: '站主已经设置过了，请直接登录' }, { status: 409 }, context.request);
+        const password = String(body.password || '');
+        if (password.length < 6 || password.length > 64) {
+            return json({ error: '站主口令需为 6 到 64 位' }, { status: 400 }, context.request);
+        }
+        const nick = String(body.nick || '站主').trim().slice(0, 16) || '站主';
+        const salt = makeSalt();
+        await setConfig(SFS_DB, 'owner_hash', salt + ':' + await hashPassword(password, salt));
+        await upsertRole(SFS_DB, myKey, 'owner', nick);
+        return json({ ok: true, role: 'owner' }, withCookie(), context.request);
+    }
+
+    if (action === 'login') {
+        const stored = await getConfig(SFS_DB, 'owner_hash');
+        if (!stored) return json({ error: '站主还未设置口令，请先完成初始化' }, { status: 400 }, context.request);
+        const [salt, expected] = stored.split(':');
+        const actual = await hashPassword(String(body.password || ''), salt || '');
+        if (!expected || actual !== expected) {
+            return json({ error: '口令不正确' }, { status: 403 }, context.request);
+        }
+        await upsertRole(SFS_DB, myKey, 'owner', me.nick || String(body.nick || '站主').slice(0, 16));
+        return json({ ok: true, role: 'owner' }, withCookie(), context.request);
+    }
+
+    if (action === 'logout') {
+        if (me.role !== 'user') {
+            await SFS_DB.prepare('DELETE FROM forum_roles WHERE user_key = ?').bind(myKey).run();
+        }
+        return json({ ok: true }, { 'Cache-Control': 'no-store' }, context.request);
+    }
+
+    if (action === 'redeem') {
+        const code = String(body.code || '').trim().toUpperCase();
+        if (!/^[A-Z0-9]{6,12}$/.test(code)) return json({ error: '邀请码格式不对' }, { status: 400 }, context.request);
+        const invite = await SFS_DB.prepare(
+            "SELECT * FROM forum_invites WHERE code = ? AND used_by IS NULL AND (expires_at IS NULL OR expires_at > datetime('now'))"
+        ).bind(code).first();
+        if (!invite) return json({ error: '邀请码无效或已过期' }, { status: 404 }, context.request);
+        const nick = String(body.nick || '管理员').trim().slice(0, 16) || '管理员';
+        await SFS_DB.prepare(
+            'UPDATE forum_invites SET used_by = ?, expires_at = NULL WHERE code = ?'
+        ).bind(myKey, code).run();
+        await upsertRole(SFS_DB, myKey, 'admin', nick);
+        return json({ ok: true, role: 'admin' }, withCookie(), context.request);
+    }
+
+    if (action === 'post') {
+        const maxLen = me.role === 'user' ? USER_MAX_LENGTH : STAFF_MAX_LENGTH;
+        const checked = validatePost(body.nick, body.content, body.modRef, maxLen);
+        if (checked.error) return json({ error: checked.error }, { status: 400 }, context.request);
+
+        if (me.role === 'user') {
+            const rules = [
+                ['forum-post-gap', 15, 1],
+                ['forum-post-10m', 600, 6]
+            ];
+            for (const [bucket, windowSeconds, maxRequests] of rules) {
+                const rate = await consumeRateLimit(context, bucket, windowSeconds, maxRequests);
+                if (!rate.allowed) {
+                    return json({ error: '发得太频繁，请 ' + rate.retryAfter + ' 秒后再试' },
+                        { status: 429, 'Retry-After': String(rate.retryAfter) }, context.request);
+                }
+            }
+            const dup = await SFS_DB.prepare(
+                "SELECT id FROM forum_posts WHERE user_key = ? AND content = ? AND created_at >= datetime('now', '-2 minutes') LIMIT 1"
+            ).bind(myKey, checked.content).first();
+            if (dup) return json({ error: '请勿重复发布相同内容' }, { status: 429 }, context.request);
+        }
+
+        const nick = me.role === 'user' ? checked.nick : (me.nick || checked.nick);
+        await SFS_DB.prepare(
+            'INSERT INTO forum_posts (user_key, nick, role, content, mod_ref) VALUES (?, ?, ?, ?, ?)'
+        ).bind(myKey, nick, me.role, checked.content, checked.modRef).run();
+        const created = await SFS_DB.prepare('SELECT * FROM forum_posts WHERE id = last_insert_rowid()').first();
+        return json({ ok: true, post: formatPost(created, me, myKey) }, withCookie(), context.request);
+    }
+
+    if (action === 'delete') {
+        if (me.role !== 'owner' && me.role !== 'admin') {
+            return json({ error: '需要管理员权限' }, { status: 403 }, context.request);
+        }
+        const id = Number.parseInt(body.id, 10);
+        const post = Number.isFinite(id)
+            ? await SFS_DB.prepare('SELECT * FROM forum_posts WHERE id = ?').bind(id).first()
+            : null;
+        if (!post) return json({ error: '帖子不存在' }, { status: 404 }, context.request);
+        if (post.role === 'owner' && me.role !== 'owner') {
+            return json({ error: '管理员不能删除站主的帖子' }, { status: 403 }, context.request);
+        }
+        await SFS_DB.prepare('DELETE FROM forum_posts WHERE id = ?').bind(id).run();
+        return json({ ok: true }, { 'Cache-Control': 'no-store' }, context.request);
+    }
+
+    if (action === 'pin') {
+        if (me.role !== 'owner' && me.role !== 'admin') {
+            return json({ error: '需要管理员权限' }, { status: 403 }, context.request);
+        }
+        const id = Number.parseInt(body.id, 10);
+        const pinned = body.pinned ? 1 : 0;
+        const post = Number.isFinite(id)
+            ? await SFS_DB.prepare('SELECT id FROM forum_posts WHERE id = ?').bind(id).first()
+            : null;
+        if (!post) return json({ error: '帖子不存在' }, { status: 404 }, context.request);
+        if (pinned) {
+            const countRow = await SFS_DB.prepare('SELECT COUNT(*) as count FROM forum_posts WHERE pinned = 1 AND id != ?').bind(id).first();
+            if (((countRow && countRow.count) || 0) >= MAX_PINNED) {
+                return json({ error: '最多只能置顶 ' + MAX_PINNED + ' 条' }, { status: 400 }, context.request);
+            }
+        }
+        await SFS_DB.prepare('UPDATE forum_posts SET pinned = ? WHERE id = ?').bind(pinned, id).run();
+        return json({ ok: true, pinned: Boolean(pinned) }, { 'Cache-Control': 'no-store' }, context.request);
+    }
+
+    // 以下为站主专属设置
+    if (['invite', 'admins', 'revoke', 'notice'].includes(action)) {
+        if (me.role !== 'owner') return json({ error: '需要站主权限' }, { status: 403 }, context.request);
+    }
+
+    if (action === 'invite') {
+        const code = await makeInviteCode();
+        await SFS_DB.prepare(
+            "INSERT INTO forum_invites (code, role, created_by, expires_at) VALUES (?, 'admin', ?, datetime('now', '+1 day'))"
+        ).bind(code, myKey).run();
+        const row = await SFS_DB.prepare('SELECT code, expires_at FROM forum_invites WHERE code = ?').bind(code).first();
+        return json({ ok: true, code, expiresAt: row ? row.expires_at : '' }, { 'Cache-Control': 'no-store' }, context.request);
+    }
+
+    if (action === 'admins') {
+        const roles = await SFS_DB.prepare(
+            'SELECT user_key, role, nick, created_at FROM forum_roles ORDER BY created_at ASC'
+        ).all();
+        const list = (roles.results || []).map(row => ({
+            id: shortHash(row.user_key),
+            role: row.role,
+            roleLabel: ROLE_LABELS[row.role] || row.role,
+            nick: row.nick || (row.role === 'owner' ? '站主' : '管理员'),
+            createdAt: row.created_at || '',
+            self: row.user_key === myKey
+        }));
+        return json({ ok: true, roles: list }, { 'Cache-Control': 'no-store' }, context.request);
+    }
+
+    if (action === 'revoke') {
+        const targetId = String(body.id || '');
+        if (!targetId) return json({ error: '缺少要移除的对象' }, { status: 400 }, context.request);
+        const roles = await SFS_DB.prepare('SELECT user_key, role FROM forum_roles').all();
+        const target = (roles.results || []).find(row => shortHash(row.user_key) === targetId);
+        if (!target) return json({ error: '没有找到该成员' }, { status: 404 }, context.request);
+        if (target.role === 'owner') return json({ error: '不能移除站主' }, { status: 400 }, context.request);
+        await SFS_DB.prepare('DELETE FROM forum_roles WHERE user_key = ?').bind(target.user_key).run();
+        return json({ ok: true }, { 'Cache-Control': 'no-store' }, context.request);
+    }
+
+    if (action === 'notice') {
+        const notice = String(body.notice || '').trim();
+        if (countChars(notice) > 200) return json({ error: '公告最多 200 字' }, { status: 400 }, context.request);
+        await setConfig(SFS_DB, 'notice', notice);
+        return json({ ok: true, notice }, { 'Cache-Control': 'no-store' }, context.request);
+    }
+
+    return json({ error: '未知操作' }, { status: 400 }, context.request);
+}
+
+export async function onRequestGet(context) {
+    try {
+        return await handleGet(context);
+    } catch (e) {
+        return json({ error: '交流区加载失败：' + (e.message || '数据库错误') }, { status: 500 }, context.request);
+    }
+}
+
+export async function onRequestPost(context) {
+    try {
+        return await handlePost(context);
+    } catch (e) {
+        return json({ error: '操作失败：' + (e.message || '数据库错误') }, { status: 500 }, context.request);
+    }
+}
+
+export async function onRequestOptions(context) {
+    return json({}, { status: 204 }, context.request);
+}
