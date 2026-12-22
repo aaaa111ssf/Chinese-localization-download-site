@@ -130,4 +130,5 @@ npx wrangler pages deploy . --project-name sfszhmod
 - 论坛化展示：帖子与回复显示楼层号（#1、#2…），帖子支持「最新发布 / 最新回复」排序和主题/回复统计，回复显示引用内容并可点击「查看被回复」定位。
 - 头像：点「交流」右上角「头像」按钮选图，前端自动裁切压缩成 128×128（WebP/JPEG，通常 2–8KB）后 `set_avatar` 存 D1；头像按浏览器身份（`sfs_uid` cookie）绑定，显示在该浏览器发的帖子和回复旁。数据表 `forum_profiles`（`migrations/0004_forum_profiles.sql`，接口首次访问自动建表）；仅接受 `data:image/(png|jpeg|webp);base64,...` 且限制 40000 字符。
 - 权限：管理员看不到也删不了站主的帖子、回复（前端隐藏按钮 + 服务端 403 双重校验），管理员说明文案已同步更新。
+- 点赞与分享：帖子和回复都可点赞（按浏览器身份切换，同一个人再点取消），帖子底部有分享按钮（复制带 `?post=ID#forum` 的链接，打开后自动定位并高亮该帖）。数据表 `forum_likes`（`migrations/0005_forum_likes.sql`，接口首次访问自动建表）；点赞接口每 IP 每分钟最多 30 次。
 - 资源版本已更新到 `20261221-2`，`sw.js` 缓存版本 `sfs-v24-20261221`，并跳过 `/waline-proxy/` 缓存。

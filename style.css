@@ -5210,3 +5210,47 @@ body.dark-mode .forum-avatar.tone-5 { background: #3f2233; color: #f4a9c8; }
 .forum-avatar-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
 .forum-avatar-editor .forum-primary-btn, .forum-avatar-editor .forum-ghost-btn { min-height: 36px; padding: 6px 16px; }
 .forum-avatar-editor .forum-ghost-btn:disabled { opacity: 0.5; cursor: default; }
+
+/* ============================================
+   交流区点赞与分享
+   ============================================ */
+.forum-post-foot {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-top: 10px;
+}
+.forum-like-btn, .forum-share-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 5px 12px;
+    border: 1px solid #e3e8f0;
+    border-radius: 999px;
+    background: #fff;
+    color: #5d6879;
+    font-size: 0.78rem;
+    font-weight: 600;
+    font-family: inherit;
+    cursor: pointer;
+    transition: border-color 0.2s ease, color 0.2s ease, background-color 0.2s ease, transform 0.2s ease;
+}
+.forum-like-btn b { font-weight: 700; font-variant-numeric: tabular-nums; }
+.forum-like-btn:hover, .forum-share-btn:hover { border-color: #b9c3d3; color: #111; transform: translateY(-1px); }
+.forum-like-btn.is-liked { border-color: #f0b9c6; background: #fff1f4; color: #c53b5c; }
+.forum-like-btn.is-liked:hover { border-color: #e79bb0; color: #b02b4d; }
+body.dark-mode .forum-like-btn, body.dark-mode .forum-share-btn { background: #262a33; border-color: #3d4554; color: #b9c5d6; }
+body.dark-mode .forum-like-btn:hover, body.dark-mode .forum-share-btn:hover { border-color: #b7c5d9; color: #fff; }
+body.dark-mode .forum-like-btn.is-liked { background: #3a232b; border-color: #6b3a48; color: #ff9db4; }
+.forum-like-act.is-liked { color: #c53b5c; }
+.forum-like-act.is-liked:hover { color: #b02b4d; background: #fdeeee; }
+body.dark-mode .forum-like-act.is-liked { color: #ff9db4; }
+body.dark-mode .forum-like-act.is-liked:hover { color: #ffb8c8; background: #3a232b; }
+.forum-post.is-flash-post { animation: forumFlash 1.5s ease; }
+body.no-animations .forum-post.is-flash-post,
+html.lite .forum-post.is-flash-post,
+body.no-animations .forum-like-btn:hover,
+body.no-animations .forum-share-btn:hover,
+html.lite .forum-like-btn:hover,
+html.lite .forum-share-btn:hover { animation: none; transform: none !important; }

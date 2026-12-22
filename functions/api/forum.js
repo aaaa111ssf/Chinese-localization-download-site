@@ -37,7 +37,13 @@ const SCHEMA_STATEMENTS = [
     `CREATE TABLE IF NOT EXISTS forum_profiles (
       user_key TEXT PRIMARY KEY, avatar TEXT NOT NULL DEFAULT '',
       updated_at TEXT DEFAULT (datetime('now'))
-    )`
+    )`,
+    `CREATE TABLE IF NOT EXISTS forum_likes (
+      target_type TEXT NOT NULL, target_id INTEGER NOT NULL, user_key TEXT NOT NULL,
+      created_at TEXT DEFAULT (datetime('now')),
+      PRIMARY KEY (target_type, target_id, user_key)
+    )`,
+    'CREATE INDEX IF NOT EXISTS idx_forum_likes_target ON forum_likes(target_type, target_id)'
 ];
 let schemaReady = false;
 
@@ -131,6 +137,8 @@ function formatPost(row, me, myKey, avatar) {
         createdAt: row.created_at || '',
         mine: row.user_key === myKey,
         avatar: avatar || '',
+        likeCount: 0,
+        liked: false,
         canDelete: isOwner || (me.role === 'admin' && role !== 'owner'),
         canPin: isStaff
     };
@@ -153,6 +161,8 @@ function formatReply(row, me, myKey, isOp, avatar) {
         mine: row.user_key === myKey,
         isOp: Boolean(isOp),
         avatar: avatar || '',
+        likeCount: 0,
+        liked: false,
         canDelete
     };
 }
@@ -216,14 +226,29 @@ async function handleGet(context) {
     const ownerByPost = new Map((postsResult.results || []).map(row => [row.id, row.user_key]));
     const profileResult = await SFS_DB.prepare('SELECT user_key, avatar FROM forum_profiles LIMIT 1000').all();
     const avatarByUser = new Map((profileResult.results || []).map(row => [row.user_key, row.avatar || '']));
+    const likeResult = await SFS_DB.prepare(
+        'SELECT target_type, target_id, COUNT(*) AS count FROM forum_likes GROUP BY target_type, target_id'
+    ).all();
+    const likeCounts = new Map((likeResult.results || []).map(row => [row.target_type + ':' + row.target_id, Number(row.count) || 0]));
+    const myLikeResult = await SFS_DB.prepare('SELECT target_type, target_id FROM forum_likes WHERE user_key = ?').bind(meKey).all();
+    const myLikes = new Set((myLikeResult.results || []).map(row => row.target_type + ':' + row.target_id));
     const repliesByPost = new Map();
     for (const row of (repliesResult.results || [])) {
         if (!repliesByPost.has(row.post_id)) repliesByPost.set(row.post_id, []);
-        repliesByPost.get(row.post_id).push(formatReply(row, me, meKey, ownerByPost.get(row.post_id) === row.user_key, avatarByUser.get(row.user_key)));
+        const reply = formatReply(row, me, meKey, ownerByPost.get(row.post_id) === row.user_key, avatarByUser.get(row.user_key));
+        const likeKey = 'reply:' + row.id;
+        reply.likeCount = likeCounts.get(likeKey) || 0;
+        reply.liked = myLikes.has(likeKey);
+        repliesByPost.get(row.post_id).push(reply);
     }
-    const posts = (postsResult.results || []).map(row => Object.assign(formatPost(row, me, meKey, avatarByUser.get(row.user_key)), {
-        replies: repliesByPost.get(row.id) || []
-    }));
+    const posts = (postsResult.results || []).map(row => {
+        const post = formatPost(row, me, meKey, avatarByUser.get(row.user_key));
+        const likeKey = 'post:' + row.id;
+        post.likeCount = likeCounts.get(likeKey) || 0;
+        post.liked = myLikes.has(likeKey);
+        post.replies = repliesByPost.get(row.id) || [];
+        return post;
+    });
     const ownerHash = await getConfig(SFS_DB, 'owner_hash');
     const notice = await getConfig(SFS_DB, 'notice');
     return json({
@@ -322,6 +347,34 @@ async function handlePost(context) {
         if (!claimed) return json({ error: '邀请码无效或已过期' }, { status: 404 }, context.request);
         await upsertRole(SFS_DB, myKey, 'admin', nick);
         return json({ ok: true, role: 'admin' }, withCookie(), context.request);
+    }
+
+    if (action === 'like') {
+        const targetType = body.targetType === 'reply' ? 'reply' : (body.targetType === 'post' ? 'post' : '');
+        const targetId = Number.parseInt(body.targetId, 10);
+        if (!targetType || !Number.isFinite(targetId)) return json({ error: '缺少点赞对象' }, { status: 400 }, context.request);
+        const targetTable = targetType === 'post' ? 'forum_posts' : 'forum_replies';
+        const target = await SFS_DB.prepare('SELECT id FROM ' + targetTable + ' WHERE id = ?').bind(targetId).first();
+        if (!target) return json({ error: '内容不存在或已删除' }, { status: 404 }, context.request);
+        const rate = await consumeRateLimit(context, 'forum-like', 60, 30);
+        if (!rate.allowed) {
+            return json({ error: '操作太频繁，请稍后再试' }, { status: 429, 'Retry-After': String(rate.retryAfter) }, context.request);
+        }
+        const existing = await SFS_DB.prepare(
+            'SELECT 1 AS ok FROM forum_likes WHERE target_type = ? AND target_id = ? AND user_key = ?'
+        ).bind(targetType, targetId, myKey).first();
+        let liked;
+        if (existing) {
+            await SFS_DB.prepare('DELETE FROM forum_likes WHERE target_type = ? AND target_id = ? AND user_key = ?').bind(targetType, targetId, myKey).run();
+            liked = false;
+        } else {
+            await SFS_DB.prepare('INSERT OR IGNORE INTO forum_likes (target_type, target_id, user_key) VALUES (?, ?, ?)').bind(targetType, targetId, myKey).run();
+            liked = true;
+        }
+        const countRow = await SFS_DB.prepare(
+            'SELECT COUNT(*) AS count FROM forum_likes WHERE target_type = ? AND target_id = ?'
+        ).bind(targetType, targetId).first();
+        return json({ ok: true, liked, likeCount: Number(countRow ? countRow.count : 0) || 0 }, withCookie(), context.request);
     }
 
     if (action === 'post') {
@@ -431,6 +484,7 @@ async function handlePost(context) {
         if (reply.role === 'owner' && me.role !== 'owner') {
             return json({ error: '管理员不能删除站主的回复' }, { status: 403 }, context.request);
         }
+        await SFS_DB.prepare("DELETE FROM forum_likes WHERE target_type = 'reply' AND target_id = ?").bind(id).run();
         await SFS_DB.prepare('DELETE FROM forum_replies WHERE id = ?').bind(id).run();
         return json({ ok: true }, { 'Cache-Control': 'no-store' }, context.request);
     }
@@ -447,7 +501,9 @@ async function handlePost(context) {
         if (post.role === 'owner' && me.role !== 'owner') {
             return json({ error: '管理员不能删除站主的帖子' }, { status: 403 }, context.request);
         }
-        // 删帖时连同回复一起删掉
+        // 删帖时连同回复和点赞一起删掉
+        await SFS_DB.prepare("DELETE FROM forum_likes WHERE target_type = 'post' AND target_id = ?").bind(id).run();
+        await SFS_DB.prepare("DELETE FROM forum_likes WHERE target_type = 'reply' AND target_id IN (SELECT id FROM forum_replies WHERE post_id = ?)").bind(id).run();
         await SFS_DB.prepare('DELETE FROM forum_replies WHERE post_id = ?').bind(id).run();
         await SFS_DB.prepare('DELETE FROM forum_posts WHERE id = ?').bind(id).run();
         return json({ ok: true }, { 'Cache-Control': 'no-store' }, context.request);

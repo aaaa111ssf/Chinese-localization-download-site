@@ -102,7 +102,7 @@ function createForumDb() {
         replies: [],
         roles: new Map(),
         invites: new Map(),
-        config: new Map(), profiles: new Map(),
+        config: new Map(), profiles: new Map(), likes: [],
         nextId: 1,
         nextReplyId: 1,
         lastId: 0
@@ -170,6 +170,42 @@ function createForumDb() {
         if (s.startsWith('SELECT * FROM forum_posts WHERE id = last_insert_rowid()')) {
             return { first: state.posts.find(p => p.id === state.lastId) || null };
         }
+        if (s.startsWith('SELECT target_type, target_id, COUNT(*) AS count FROM forum_likes GROUP BY')) {
+            const grouped = new Map();
+            state.likes.forEach(l => { const k = l.target_type + ':' + l.target_id; grouped.set(k, (grouped.get(k) || 0) + 1); });
+            return { all: [...grouped.entries()].map(([k, count]) => { const [target_type, target_id] = k.split(':'); return { target_type, target_id: Number(target_id), count }; }) };
+        }
+        if (s.startsWith('SELECT target_type, target_id FROM forum_likes WHERE user_key = ?')) {
+            return { all: state.likes.filter(l => l.user_key === params[0]).map(l => ({ target_type: l.target_type, target_id: l.target_id })) };
+        }
+        if (s.startsWith('SELECT 1 AS ok FROM forum_likes WHERE target_type = ? AND target_id = ? AND user_key = ?')) {
+            const found = state.likes.find(l => l.target_type === params[0] && l.target_id === params[1] && l.user_key === params[2]);
+            return { first: found ? { ok: 1 } : null };
+        }
+        if (s.startsWith('SELECT COUNT(*) AS count FROM forum_likes WHERE target_type = ? AND target_id = ?')) {
+            return { first: { count: state.likes.filter(l => l.target_type === params[0] && l.target_id === params[1]).length } };
+        }
+        if (s.startsWith('INSERT OR IGNORE INTO forum_likes')) {
+            if (!state.likes.some(l => l.target_type === params[0] && l.target_id === params[1] && l.user_key === params[2])) state.likes.push({ target_type: params[0], target_id: params[1], user_key: params[2] });
+            return {};
+        }
+        if (s.startsWith("DELETE FROM forum_likes WHERE target_type = 'post' AND target_id = ?")) {
+            state.likes = state.likes.filter(l => !(l.target_type === 'post' && l.target_id === params[0]));
+            return {};
+        }
+        if (s.startsWith("DELETE FROM forum_likes WHERE target_type = 'reply' AND target_id IN")) {
+            const ids = new Set(state.replies.filter(r => r.post_id === params[0]).map(r => r.id));
+            state.likes = state.likes.filter(l => !(l.target_type === 'reply' && ids.has(l.target_id)));
+            return {};
+        }
+        if (s.startsWith("DELETE FROM forum_likes WHERE target_type = 'reply' AND target_id = ?")) {
+            state.likes = state.likes.filter(l => !(l.target_type === 'reply' && l.target_id === params[0]));
+            return {};
+        }
+        if (s.startsWith('DELETE FROM forum_likes WHERE target_type = ? AND target_id = ? AND user_key = ?')) {
+            state.likes = state.likes.filter(l => !(l.target_type === params[0] && l.target_id === params[1] && l.user_key === params[2]));
+            return {};
+        }
         if (s.startsWith('SELECT user_key, avatar FROM forum_profiles LIMIT')) {
             return { all: [...state.profiles.entries()].map(([user_key, avatar]) => ({ user_key, avatar })) };
         }
@@ -203,6 +239,10 @@ function createForumDb() {
             };
             state.replies.push(reply);
             return { first: Object.assign({}, reply) };
+        }
+        if (s.startsWith('SELECT id FROM forum_replies WHERE id = ?')) {
+            const r = state.replies.find(x => x.id === params[0]);
+            return { first: r ? { id: r.id } : null };
         }
         if (s.startsWith('SELECT * FROM forum_replies WHERE id = ?')) {
             const r = state.replies.find(x => x.id === params[0]);
@@ -551,5 +591,40 @@ const clearAvatar = await forumPost(forumCtx(avatarReq({ action: 'set_avatar', a
 assert.equal(clearAvatar.status, 200);
 const clearedView = await (await forumGet(forumCtx(makeRequest('/api/forum', { headers: { Cookie: 'sfs_uid=avatar-user' } })))).json();
 assert.equal(clearedView.me.avatar, '', '清除头像后应为空');
+
+// 点赞：同一人再点取消，不同人累计，删除内容时清掉点赞
+const likeReq = (body, uid) => makeRequest('/api/forum', {
+    method: 'POST', body,
+    headers: { Cookie: 'sfs_uid=' + uid, 'CF-Connecting-IP': '203.0.113.50' }
+});
+const likeA1 = await forumPost(forumCtx(likeReq({ action: 'like', targetType: 'post', targetId: ownerPostData.post.id }, 'like-a')));
+assert.equal(likeA1.status, 200);
+const likeA1Data = await likeA1.json();
+assert.equal(likeA1Data.liked, true);
+assert.equal(likeA1Data.likeCount, 1);
+const likeA2 = await forumPost(forumCtx(likeReq({ action: 'like', targetType: 'post', targetId: ownerPostData.post.id }, 'like-a')));
+const likeA2Data = await likeA2.json();
+assert.equal(likeA2Data.liked, false, '同一人再点应取消赞');
+assert.equal(likeA2Data.likeCount, 0);
+await forumPost(forumCtx(likeReq({ action: 'like', targetType: 'post', targetId: ownerPostData.post.id }, 'like-a')));
+const likeB = await forumPost(forumCtx(likeReq({ action: 'like', targetType: 'post', targetId: ownerPostData.post.id }, 'like-b')));
+const likeBData = await likeB.json();
+assert.equal(likeBData.likeCount, 2, '不同用户点赞应累计');
+const viewB = await (await forumGet(forumCtx(makeRequest('/api/forum', { headers: { Cookie: 'sfs_uid=like-b' } })))).json();
+const viewedPost = viewB.posts.find(p => p.id === ownerPostData.post.id);
+assert.equal(viewedPost.likeCount, 2);
+assert.equal(viewedPost.liked, true);
+const viewC = await (await forumGet(forumCtx(makeRequest('/api/forum', { headers: { Cookie: 'sfs_uid=like-c' } })))).json();
+const viewedByC = viewC.posts.find(p => p.id === ownerPostData.post.id);
+assert.equal(viewedByC.liked, false, '没点过赞的人 liked 应为 false');
+const likeReply = await forumPost(forumCtx(likeReq({ action: 'like', targetType: 'reply', targetId: ownerSelfData.reply.id }, 'like-a')));
+const likeReplyData = await likeReply.json();
+assert.equal(likeReplyData.liked, true);
+assert.equal(likeReplyData.likeCount, 1);
+const likeMissing = await forumPost(forumCtx(likeReq({ action: 'like', targetType: 'post', targetId: 99999 }, 'like-a')));
+assert.equal(likeMissing.status, 404);
+// 删除回复后对应点赞一并清掉
+await forumPost(forumCtx(makeRequest('/api/forum', { method: 'POST', body: { action: 'delete_reply', id: ownerSelfData.reply.id }, headers: { Cookie: ownerCookie } })));
+assert.equal(db.state.likes.some(l => l.target_type === 'reply' && l.target_id === ownerSelfData.reply.id), false, '删回复应清掉它的赞');
 
 console.log('Comment and forum tests passed.');
