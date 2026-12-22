@@ -79,6 +79,19 @@ export async function consumeRateLimit(context, bucket, windowSeconds, maxReques
     return { allowed: true, retryAfter };
 }
 
+// 最短间隔限制：用 KV 记住上次提交时间，避免固定时间窗跨边界连发两条
+export async function consumeMinInterval(context, bucket, seconds) {
+    const store = context.env && context.env.SFS;
+    if (!store) return { allowed: true, retryAfter: 0 };
+    const key = `mi:${bucket}:${getIpHash(context.request)}`;
+    const now = Date.now();
+    const last = Number.parseInt(await store.get(key), 10) || 0;
+    const waitMs = seconds * 1000 - (now - last);
+    if (waitMs > 0) return { allowed: false, retryAfter: Math.ceil(waitMs / 1000) };
+    await store.put(key, String(now), { expirationTtl: Math.max(60, seconds + 10) });
+    return { allowed: true, retryAfter: 0 };
+}
+
 export function corsHeaders(request) {
     const headers = {
         'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',

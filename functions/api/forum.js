@@ -1,7 +1,7 @@
 // 交流区接口：发帖、引用模组、置顶/删除、站主与管理员权限
 // GET  /api/forum        -> { posts, me, notice, hasOwner }
 // POST /api/forum { action, ... }
-import { consumeRateLimit, ensureUserCookie, getUserKey, isSameOriginWrite, json } from '../_lib.js';
+import { consumeMinInterval, consumeRateLimit, ensureUserCookie, getUserKey, isSameOriginWrite, json } from '../_lib.js';
 
 const MAX_BODY_BYTES = 8192;
 const USER_MAX_LENGTH = 300;
@@ -250,16 +250,15 @@ async function handlePost(context) {
         if (checked.error) return json({ error: checked.error }, { status: 400 }, context.request);
 
         if (me.role === 'user') {
-            const rules = [
-                ['forum-post-gap', 15, 1],
-                ['forum-post-10m', 600, 6]
-            ];
-            for (const [bucket, windowSeconds, maxRequests] of rules) {
-                const rate = await consumeRateLimit(context, bucket, windowSeconds, maxRequests);
-                if (!rate.allowed) {
-                    return json({ error: '发得太频繁，请 ' + rate.retryAfter + ' 秒后再试' },
-                        { status: 429, 'Retry-After': String(rate.retryAfter) }, context.request);
-                }
+            const gap = await consumeMinInterval(context, 'forum-post', 15);
+            if (!gap.allowed) {
+                return json({ error: '发得太频繁，请 ' + gap.retryAfter + ' 秒后再试' },
+                    { status: 429, 'Retry-After': String(gap.retryAfter) }, context.request);
+            }
+            const rate = await consumeRateLimit(context, 'forum-post-10m', 600, 6);
+            if (!rate.allowed) {
+                return json({ error: '发得太频繁，请 ' + rate.retryAfter + ' 秒后再试' },
+                    { status: 429, 'Retry-After': String(rate.retryAfter) }, context.request);
             }
             const dup = await SFS_DB.prepare(
                 "SELECT id FROM forum_posts WHERE user_key = ? AND content = ? AND created_at >= datetime('now', '-2 minutes') LIMIT 1"

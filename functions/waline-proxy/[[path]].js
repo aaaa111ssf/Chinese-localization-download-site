@@ -1,5 +1,5 @@
 // 代理 Waline 评论请求到 Worker，并在入口挡住跨站提交和刷屏
-import { consumeRateLimit, isSameOriginWrite, corsHeaders } from '../_lib.js';
+import { consumeMinInterval, consumeRateLimit, isSameOriginWrite, corsHeaders } from '../_lib.js';
 
 const WALINE_WORKER = 'https://waline-on-worker.a2107478976.workers.dev';
 const COMMENT_MAX_LENGTH = 500;
@@ -91,8 +91,14 @@ export async function onRequest(context) {
             const invalid = validateCommentPayload(data);
             if (invalid) return reply({ errno: 1, errmsg: invalid }, 400, request);
             if (!isAdmin) {
+                const gap = await consumeMinInterval(context, 'wl-comment', 15);
+                if (!gap.allowed) {
+                    return reply(
+                        { errno: 1, errmsg: '评论发得太频繁，请 ' + gap.retryAfter + ' 秒后再试' },
+                        429, request, { 'Retry-After': String(gap.retryAfter) }
+                    );
+                }
                 const rules = [
-                    ['wl-comment-gap', 15, 1],
                     ['wl-comment-10m', 600, 8],
                     ['wl-comment-day', 86400, 60]
                 ];
