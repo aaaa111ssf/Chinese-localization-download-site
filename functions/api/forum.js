@@ -25,7 +25,14 @@ const SCHEMA_STATEMENTS = [
       code TEXT PRIMARY KEY, role TEXT NOT NULL DEFAULT 'admin', created_by TEXT,
       used_by TEXT, expires_at TEXT, created_at TEXT DEFAULT (datetime('now'))
     )`,
-    `CREATE TABLE IF NOT EXISTS forum_config (key TEXT PRIMARY KEY, value TEXT)`
+    `CREATE TABLE IF NOT EXISTS forum_config (key TEXT PRIMARY KEY, value TEXT)`,
+    `CREATE TABLE IF NOT EXISTS forum_replies (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, post_id INTEGER NOT NULL,
+      user_key TEXT NOT NULL, nick TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'user',
+      reply_to_id INTEGER, reply_to_nick TEXT NOT NULL DEFAULT '',
+      content TEXT NOT NULL, created_at TEXT DEFAULT (datetime('now'))
+    )`,
+    'CREATE INDEX IF NOT EXISTS idx_forum_replies_post ON forum_replies(post_id, id)'
 ];
 let schemaReady = false;
 
@@ -123,6 +130,25 @@ function formatPost(row, me, myKey) {
     };
 }
 
+function formatReply(row, me, myKey) {
+    if (!row) return null;
+    const role = ['owner', 'admin'].includes(row.role) ? row.role : 'user';
+    const canDelete = me.role === 'owner' || (me.role === 'admin' && role !== 'owner');
+    return {
+        id: row.id,
+        postId: row.post_id,
+        nick: row.nick,
+        role,
+        roleLabel: ROLE_LABELS[role],
+        replyToId: row.reply_to_id || 0,
+        replyToNick: row.reply_to_nick || '',
+        content: row.content,
+        createdAt: row.created_at || '',
+        mine: row.user_key === myKey,
+        canDelete
+    };
+}
+
 function validatePost(nick, content, modRef, maxLength) {
     const cleanNick = String(nick || '').trim();
     const cleanContent = String(content || '').trim();
@@ -176,7 +202,17 @@ async function handleGet(context) {
     const postsResult = await SFS_DB.prepare(
         'SELECT * FROM forum_posts ORDER BY pinned DESC, id DESC LIMIT 100'
     ).all();
-    const posts = (postsResult.results || []).map(row => formatPost(row, me, meKey));
+    const repliesResult = await SFS_DB.prepare(
+        'SELECT * FROM forum_replies ORDER BY id ASC LIMIT 500'
+    ).all();
+    const repliesByPost = new Map();
+    for (const row of (repliesResult.results || [])) {
+        if (!repliesByPost.has(row.post_id)) repliesByPost.set(row.post_id, []);
+        repliesByPost.get(row.post_id).push(formatReply(row, me, meKey));
+    }
+    const posts = (postsResult.results || []).map(row => Object.assign(formatPost(row, me, meKey), {
+        replies: repliesByPost.get(row.id) || []
+    }));
     const ownerHash = await getConfig(SFS_DB, 'owner_hash');
     const notice = await getConfig(SFS_DB, 'notice');
     return json({
@@ -304,6 +340,65 @@ async function handlePost(context) {
         return json({ ok: true, post: formatPost(created, me, myKey) }, withCookie(), context.request);
     }
 
+    if (action === 'reply') {
+        const postId = Number.parseInt(body.postId, 10);
+        if (!Number.isFinite(postId)) return json({ error: '缺少要回复的帖子' }, { status: 400 }, context.request);
+        const post = await SFS_DB.prepare('SELECT id FROM forum_posts WHERE id = ?').bind(postId).first();
+        if (!post) return json({ error: '帖子不存在或已删除' }, { status: 404 }, context.request);
+        const maxLen = me.role === 'user' ? USER_MAX_LENGTH : STAFF_MAX_LENGTH;
+        const checked = validatePost(body.nick, body.content, '', maxLen);
+        if (checked.error) return json({ error: checked.error }, { status: 400 }, context.request);
+        let replyToId = Number.parseInt(body.replyToId, 10);
+        let replyToNick = '';
+        if (Number.isFinite(replyToId) && replyToId > 0) {
+            const target = await SFS_DB.prepare(
+                'SELECT id, nick FROM forum_replies WHERE id = ? AND post_id = ?'
+            ).bind(replyToId, postId).first();
+            if (!target) return json({ error: '要回复的内容不存在' }, { status: 400 }, context.request);
+            replyToNick = target.nick || '';
+        } else {
+            replyToId = null;
+        }
+        if (me.role === 'user') {
+            const gap = await consumeMinInterval(context, 'forum-reply', 15);
+            if (!gap.allowed) {
+                return json({ error: '回复得太频繁，请 ' + gap.retryAfter + ' 秒后再试' },
+                    { status: 429, 'Retry-After': String(gap.retryAfter) }, context.request);
+            }
+            const rate = await consumeRateLimit(context, 'forum-reply-10m', 600, 6);
+            if (!rate.allowed) {
+                return json({ error: '回复得太频繁，请 ' + rate.retryAfter + ' 秒后再试' },
+                    { status: 429, 'Retry-After': String(rate.retryAfter) }, context.request);
+            }
+            const dup = await SFS_DB.prepare(
+                "SELECT id FROM forum_replies WHERE user_key = ? AND post_id = ? AND content = ? AND created_at >= datetime('now', '-2 minutes') LIMIT 1"
+            ).bind(myKey, postId, checked.content).first();
+            if (dup) return json({ error: '请勿重复发布相同内容' }, { status: 429 }, context.request);
+        }
+        const nick = me.role === 'user' ? checked.nick : (me.nick || checked.nick);
+        const created = await SFS_DB.prepare(
+            'INSERT INTO forum_replies (post_id, user_key, nick, role, reply_to_id, reply_to_nick, content) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING *'
+        ).bind(postId, myKey, nick, me.role, replyToId, replyToNick, checked.content).first();
+        if (!created) return json({ error: '回复失败，请重试' }, { status: 500 }, context.request);
+        return json({ ok: true, reply: formatReply(created, me, myKey) }, withCookie(), context.request);
+    }
+
+    if (action === 'delete_reply') {
+        if (me.role !== 'owner' && me.role !== 'admin') {
+            return json({ error: '需要管理员权限' }, { status: 403 }, context.request);
+        }
+        const id = Number.parseInt(body.id, 10);
+        const reply = Number.isFinite(id)
+            ? await SFS_DB.prepare('SELECT * FROM forum_replies WHERE id = ?').bind(id).first()
+            : null;
+        if (!reply) return json({ error: '回复不存在' }, { status: 404 }, context.request);
+        if (reply.role === 'owner' && me.role !== 'owner') {
+            return json({ error: '管理员不能删除站主的回复' }, { status: 403 }, context.request);
+        }
+        await SFS_DB.prepare('DELETE FROM forum_replies WHERE id = ?').bind(id).run();
+        return json({ ok: true }, { 'Cache-Control': 'no-store' }, context.request);
+    }
+
     if (action === 'delete') {
         if (me.role !== 'owner' && me.role !== 'admin') {
             return json({ error: '需要管理员权限' }, { status: 403 }, context.request);
@@ -316,6 +411,8 @@ async function handlePost(context) {
         if (post.role === 'owner' && me.role !== 'owner') {
             return json({ error: '管理员不能删除站主的帖子' }, { status: 403 }, context.request);
         }
+        // 删帖时连同回复一起删掉
+        await SFS_DB.prepare('DELETE FROM forum_replies WHERE post_id = ?').bind(id).run();
         await SFS_DB.prepare('DELETE FROM forum_posts WHERE id = ?').bind(id).run();
         return json({ ok: true }, { 'Cache-Control': 'no-store' }, context.request);
     }

@@ -99,10 +99,12 @@ globalThis.fetch = originalFetch;
 function createForumDb() {
     const state = {
         posts: [],
+        replies: [],
         roles: new Map(),
         invites: new Map(),
         config: new Map(),
         nextId: 1,
+        nextReplyId: 1,
         lastId: 0
     };
     const nowText = () => new Date().toISOString().slice(0, 19).replace('T', ' ');
@@ -167,6 +169,38 @@ function createForumDb() {
         }
         if (s.startsWith('SELECT * FROM forum_posts WHERE id = last_insert_rowid()')) {
             return { first: state.posts.find(p => p.id === state.lastId) || null };
+        }
+        if (s.startsWith('SELECT * FROM forum_replies ORDER BY id ASC')) {
+            return { all: state.replies.slice().sort((a, b) => a.id - b.id).map(r => Object.assign({}, r)) };
+        }
+        if (s.startsWith('SELECT id, nick FROM forum_replies WHERE id = ? AND post_id = ?')) {
+            const r = state.replies.find(x => x.id === params[0] && x.post_id === params[1]);
+            return { first: r ? { id: r.id, nick: r.nick } : null };
+        }
+        if (s.startsWith('SELECT id FROM forum_replies WHERE user_key = ? AND post_id = ?')) {
+            const found = state.replies.find(r => r.user_key === params[0] && r.post_id === params[1] && r.content === params[2]);
+            return { first: found ? { id: found.id } : null };
+        }
+        if (s.startsWith('INSERT INTO forum_replies')) {
+            const reply = {
+                id: state.nextReplyId++, post_id: params[0], user_key: params[1], nick: params[2],
+                role: params[3], reply_to_id: params[4] || null, reply_to_nick: params[5] || '',
+                content: params[6], created_at: nowText()
+            };
+            state.replies.push(reply);
+            return { first: Object.assign({}, reply) };
+        }
+        if (s.startsWith('SELECT * FROM forum_replies WHERE id = ?')) {
+            const r = state.replies.find(x => x.id === params[0]);
+            return { first: r ? Object.assign({}, r) : null };
+        }
+        if (s.startsWith('DELETE FROM forum_replies WHERE post_id = ?')) {
+            state.replies = state.replies.filter(r => r.post_id !== params[0]);
+            return {};
+        }
+        if (s.startsWith('DELETE FROM forum_replies WHERE id = ?')) {
+            state.replies = state.replies.filter(r => r.id !== params[0]);
+            return {};
         }
         if (s.startsWith('SELECT * FROM forum_posts ORDER BY pinned DESC, id DESC')) {
             const list = state.posts.slice().sort((a, b) => (b.pinned - a.pinned) || (b.id - a.id));
@@ -364,5 +398,83 @@ const kvFailPost = await forumPost(brokenKvCtx(makeRequest('/api/forum', {
 assert.equal(kvFailPost.status, 200, 'KV 异常不应导致发帖 500');
 const kvFailData = await kvFailPost.json();
 assert.equal(kvFailData.post.content, 'KV 坏掉时也要能发帖');
+
+/* ---------------- 回复功能测试 ---------------- */
+const replyPost = await (await forumPost(forumCtx(makeRequest('/api/forum', {
+    method: 'POST',
+    body: { action: 'post', nick: '楼主', content: '有人能回复我吗' },
+    headers: { Cookie: 'sfs_uid=reply-owner', 'CF-Connecting-IP': '203.0.113.20' }
+})))).json();
+const replyPostId = replyPost.post.id;
+
+// 游客回复帖子
+const replyRes = await forumPost(forumCtx(makeRequest('/api/forum', {
+    method: 'POST',
+    body: { action: 'reply', postId: replyPostId, nick: '路人甲', content: '我来回复你' },
+    headers: { Cookie: 'sfs_uid=reply-guest-1', 'CF-Connecting-IP': '203.0.113.21' }
+})));
+assert.equal(replyRes.status, 200);
+const replyData = await replyRes.json();
+assert.equal(replyData.reply.content, '我来回复你');
+assert.equal(replyData.reply.replyToNick, '');
+const firstReplyId = replyData.reply.id;
+
+// 同一 IP 立刻再回复被最短间隔限流
+const replyFast = await forumPost(forumCtx(makeRequest('/api/forum', {
+    method: 'POST',
+    body: { action: 'reply', postId: replyPostId, nick: '路人甲', content: '连发第二条' },
+    headers: { Cookie: 'sfs_uid=reply-guest-1', 'CF-Connecting-IP': '203.0.113.21' }
+})));
+assert.equal(replyFast.status, 429);
+
+// 回复某一条回复，记录被回复人昵称
+const replyToRes = await forumPost(forumCtx(makeRequest('/api/forum', {
+    method: 'POST',
+    body: { action: 'reply', postId: replyPostId, nick: '路人乙', content: '回复楼上', replyToId: firstReplyId },
+    headers: { Cookie: 'sfs_uid=reply-guest-2', 'CF-Connecting-IP': '203.0.113.22' }
+})));
+assert.equal(replyToRes.status, 200);
+const replyToData = await replyToRes.json();
+assert.equal(replyToData.reply.replyToId, firstReplyId);
+assert.equal(replyToData.reply.replyToNick, '路人甲');
+
+// 回复不存在的帖子返回 404
+const replyMissing = await forumPost(forumCtx(makeRequest('/api/forum', {
+    method: 'POST',
+    body: { action: 'reply', postId: 99999, nick: '路人丙', content: '回个寂寞' },
+    headers: { Cookie: 'sfs_uid=reply-guest-3', 'CF-Connecting-IP': '203.0.113.23' }
+})));
+assert.equal(replyMissing.status, 404);
+
+// 帖子详情带上回复列表
+const withReplies = await (await forumGet(forumCtx(makeRequest('/api/forum')))).json();
+const targetPost = withReplies.posts.find(p => p.id === replyPostId);
+assert.equal(targetPost.replies.length, 2);
+assert.equal(targetPost.replies[0].content, '我来回复你');
+assert.equal(targetPost.replies[1].replyToNick, '路人甲');
+
+// 游客不能删回复，站主可以删游客回复
+const guestDeleteReply = await forumPost(forumCtx(makeRequest('/api/forum', {
+    method: 'POST',
+    body: { action: 'delete_reply', id: firstReplyId },
+    headers: { Cookie: 'sfs_uid=reply-guest-1' }
+})));
+assert.equal(guestDeleteReply.status, 403);
+const adminDeleteReply = await forumPost(forumCtx(makeRequest('/api/forum', {
+    method: 'POST',
+    body: { action: 'delete_reply', id: firstReplyId },
+    headers: { Cookie: guestCookie }
+})));
+assert.equal(adminDeleteReply.status, 200);
+
+// 删帖会连带清掉该帖的回复
+const delPost = await forumPost(forumCtx(makeRequest('/api/forum', {
+    method: 'POST',
+    body: { action: 'delete', id: replyPostId },
+    headers: { Cookie: ownerCookie }
+})));
+assert.equal(delPost.status, 200);
+const afterDel = await (await forumGet(forumCtx(makeRequest('/api/forum')))).json();
+assert.equal(afterDel.posts.some(p => p.id === replyPostId), false);
 
 console.log('Comment and forum tests passed.');
