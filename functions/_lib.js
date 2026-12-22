@@ -71,13 +71,15 @@ export async function consumeRateLimit(context, bucket, windowSeconds, maxReques
 
     const currentWindow = Math.floor(Date.now() / (windowSeconds * 1000));
     const key = `rl:${bucket}:${getIpHash(context.request)}:${currentWindow}`;
-    const used = Number.parseInt(await store.get(key), 10) || 0;
     const retryAfter = Math.max(1, windowSeconds - Math.floor((Date.now() / 1000) % windowSeconds));
+    let used = 0;
+    // KV 偶发报错不能让业务接口直接 500，这里失败就按未超限放行
+    try { used = Number.parseInt(await store.get(key), 10) || 0; } catch (e) {}
 
     if (used >= maxRequests) return { allowed: false, retryAfter };
 
     // KV 的 expirationTtl 最短 60 秒，写小于 60 会直接抛错（/api/log 的 1101 就是这个）
-    await store.put(key, String(used + 1), { expirationTtl: Math.max(60, windowSeconds + 10) });
+    try { await store.put(key, String(used + 1), { expirationTtl: Math.max(60, windowSeconds + 10) }); } catch (e) {}
     return { allowed: true, retryAfter };
 }
 
@@ -87,10 +89,11 @@ export async function consumeMinInterval(context, bucket, seconds) {
     if (!store) return { allowed: true, retryAfter: 0 };
     const key = `mi:${bucket}:${getIpHash(context.request)}`;
     const now = Date.now();
-    const last = Number.parseInt(await store.get(key), 10) || 0;
+    let last = 0;
+    try { last = Number.parseInt(await store.get(key), 10) || 0; } catch (e) {}
     const waitMs = seconds * 1000 - (now - last);
     if (waitMs > 0) return { allowed: false, retryAfter: Math.ceil(waitMs / 1000) };
-    await store.put(key, String(now), { expirationTtl: Math.max(60, seconds + 10) });
+    try { await store.put(key, String(now), { expirationTtl: Math.max(60, seconds + 10) }); } catch (e) {}
     return { allowed: true, retryAfter: 0 };
 }
 

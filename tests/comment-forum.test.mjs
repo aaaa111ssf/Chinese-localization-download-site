@@ -162,7 +162,8 @@ function createForumDb() {
             };
             state.posts.push(post);
             state.lastId = post.id;
-            return {};
+            // RETURNING * 直接把插入的行返回给接口
+            return { first: Object.assign({}, post) };
         }
         if (s.startsWith('SELECT * FROM forum_posts WHERE id = last_insert_rowid()')) {
             return { first: state.posts.find(p => p.id === state.lastId) || null };
@@ -343,5 +344,25 @@ assert.equal(goodLogin.status, 200);
 assert.match(cfgHash, /^pbkdf2\$100000\$/, '口令应使用 PBKDF2 加盐哈希保存');
 const loggedIn = await (await forumGet(forumCtx(makeRequest('/api/forum', { headers: { Cookie: guestCookie } })))).json();
 assert.equal(loggedIn.me.role, 'owner');
+
+// KV 偶发报错时发帖不应变成 500，接口仍要正常返回新帖
+const brokenKvCtx = (request) => ({
+    request,
+    env: {
+        SFS_DB: db,
+        SFS: {
+            async get() { throw new Error('KV get failed'); },
+            async put() { throw new Error('KV put failed'); }
+        }
+    }
+});
+const kvFailPost = await forumPost(brokenKvCtx(makeRequest('/api/forum', {
+    method: 'POST',
+    body: { action: 'post', nick: '容错测试', content: 'KV 坏掉时也要能发帖' },
+    headers: { Cookie: 'sfs_uid=guest-kv-fail' }
+})));
+assert.equal(kvFailPost.status, 200, 'KV 异常不应导致发帖 500');
+const kvFailData = await kvFailPost.json();
+assert.equal(kvFailData.post.content, 'KV 坏掉时也要能发帖');
 
 console.log('Comment and forum tests passed.');

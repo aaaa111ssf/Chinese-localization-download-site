@@ -104,6 +104,7 @@ async function makeInviteCode() {
 }
 
 function formatPost(row, me, myKey) {
+    if (!row) return null;
     const role = ['owner', 'admin'].includes(row.role) ? row.role : 'user';
     const isOwner = me.role === 'owner';
     const isStaff = isOwner || me.role === 'admin';
@@ -295,10 +296,11 @@ async function handlePost(context) {
         }
 
         const nick = me.role === 'user' ? checked.nick : (me.nick || checked.nick);
-        await SFS_DB.prepare(
-            'INSERT INTO forum_posts (user_key, nick, role, content, mod_ref) VALUES (?, ?, ?, ?, ?)'
-        ).bind(myKey, nick, me.role, checked.content, checked.modRef).run();
-        const created = await SFS_DB.prepare('SELECT * FROM forum_posts WHERE id = last_insert_rowid()').first();
+        // 用 RETURNING 直接拿新帖，避免 last_insert_rowid 在 D1 多连接下取不到导致 500
+        const created = await SFS_DB.prepare(
+            'INSERT INTO forum_posts (user_key, nick, role, content, mod_ref) VALUES (?, ?, ?, ?, ?) RETURNING *'
+        ).bind(myKey, nick, me.role, checked.content, checked.modRef).first();
+        if (!created) return json({ error: '发帖失败，请重试' }, { status: 500 }, context.request);
         return json({ ok: true, post: formatPost(created, me, myKey) }, withCookie(), context.request);
     }
 
