@@ -1,7 +1,7 @@
 (function() {
             'use strict';
             // summary: 控制台打个版本号，出问题先看线上是不是最新版
-            console.info('%c[sfs] 前端版本 20261221-1', 'color:#888');
+            console.info('%c[sfs] 前端版本 20261222-1', 'color:#888');
 
             let files = [];
             let blueprints = [];
@@ -2183,6 +2183,15 @@
                     const btn = event.target.closest('[data-fm]');
                     if (!btn) return;
                     handleForumManageAction(btn.dataset.fm, btn);
+                });
+                // 输入框里按回车直接点当前区域的主按钮，避免软键盘回车无反应或被页面误解
+                if (manageBody) manageBody.addEventListener('keydown', function(event) {
+                    if (event.key !== 'Enter' || event.isComposing) return;
+                    if (!event.target || event.target.tagName !== 'INPUT') return;
+                    event.preventDefault();
+                    const block = event.target.closest('.forum-manage-block') || manageBody;
+                    const primary = block.querySelector('.forum-primary-btn[data-fm]') || manageBody.querySelector('.forum-primary-btn[data-fm]');
+                    if (primary) primary.click();
                 });
                 updateForumCounter();
                 loadForum();

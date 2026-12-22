@@ -4978,3 +4978,16 @@ html.lite .mail-row button:hover, html.lite .forum-manage-btn:hover, html.lite .
 html.lite .forum-ghost-btn:hover, html.lite .comment-go-forum:hover, html.lite .card-actions .btn:hover,
 html.lite .detail-btn:hover, html.lite .forum-submit-btn:hover, html.lite .forum-primary-btn:hover,
 html.lite .site-tools button:hover, html.lite .forum-post:hover { transform: none !important; }
+
+
+/* 交流区管理面板：移动端输入与弹层适配 */
+.forum-picker-box, .forum-manage-box { max-height: min(82vh, 82dvh); }
+@media (max-width: 768px) {
+    .forum-picker-overlay, .forum-manage-overlay {
+        padding: 12px 12px max(12px, env(safe-area-inset-bottom, 0px));
+        height: 100dvh;
+    }
+    .forum-manage-box, .forum-picker-box { max-height: 88dvh; padding: 14px; }
+    .forum-nick-field input, .forum-editor, .forum-picker-search, .forum-field input,
+    .waline-wrap .wl-editor, .waline-wrap .wl-input { font-size: 16px; }
+}
