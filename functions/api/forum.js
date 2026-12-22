@@ -59,8 +59,35 @@ async function sha256(text) {
     return toHex(await crypto.subtle.digest('SHA-256', data));
 }
 
+const PBKDF2_ITERATIONS = 120000;
+
+async function pbkdf2(password, salt, iterations) {
+    const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveBits']);
+    const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', salt: new TextEncoder().encode(salt), iterations: iterations, hash: 'SHA-256' }, key, 256);
+    return toHex(bits);
+}
+
+function safeEqualHex(a, b) {
+    if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length) return false;
+    let diff = 0;
+    for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+    return diff === 0;
+}
+
 async function hashPassword(password, salt) {
-    return sha256(salt + ':' + password);
+    return pbkdf2(password, salt, PBKDF2_ITERATIONS);
+}
+
+// 兼容旧格式（加盐 SHA-256）与新格式（PBKDF2）
+async function verifyOwnerPassword(stored, password) {
+    const parts = String(stored || '').split('$');
+    if (parts.length === 4 && parts[0] === 'pbkdf2') {
+        const iterations = Math.min(600000, Math.max(10000, Number(parts[1]) || PBKDF2_ITERATIONS));
+        return safeEqualHex(await pbkdf2(password, parts[2], iterations), parts[3]);
+    }
+    const legacy = String(stored || '').split(':');
+    if (legacy.length !== 2 || !legacy[1]) return false;
+    return safeEqualHex(await sha256(legacy[0] + ':' + password), legacy[1]);
 }
 
 function makeSalt() {
@@ -200,12 +227,12 @@ async function handlePost(context) {
         const existing = await getConfig(SFS_DB, 'owner_hash');
         if (existing) return json({ error: '站主已经设置过了，请直接登录' }, { status: 409 }, context.request);
         const password = String(body.password || '');
-        if (password.length < 6 || password.length > 64) {
-            return json({ error: '站主口令需为 6 到 64 位' }, { status: 400 }, context.request);
+        if (password.length < 8 || password.length > 64) {
+            return json({ error: '站主口令需为 8 到 64 位' }, { status: 400 }, context.request);
         }
         const nick = String(body.nick || '站主').trim().slice(0, 16) || '站主';
         const salt = makeSalt();
-        await setConfig(SFS_DB, 'owner_hash', salt + ':' + await hashPassword(password, salt));
+        await setConfig(SFS_DB, 'owner_hash', 'pbkdf2$' + PBKDF2_ITERATIONS + '$' + salt + '$' + await hashPassword(password, salt));
         await upsertRole(SFS_DB, myKey, 'owner', nick);
         return json({ ok: true, role: 'owner' }, withCookie(), context.request);
     }
@@ -213,9 +240,8 @@ async function handlePost(context) {
     if (action === 'login') {
         const stored = await getConfig(SFS_DB, 'owner_hash');
         if (!stored) return json({ error: '站主还未设置口令，请先完成初始化' }, { status: 400 }, context.request);
-        const [salt, expected] = stored.split(':');
-        const actual = await hashPassword(String(body.password || ''), salt || '');
-        if (!expected || actual !== expected) {
+        const passed = await verifyOwnerPassword(stored, String(body.password || ''));
+        if (!passed) {
             return json({ error: '口令不正确' }, { status: 403 }, context.request);
         }
         await upsertRole(SFS_DB, myKey, 'owner', me.nick || String(body.nick || '站主').slice(0, 16));
@@ -230,16 +256,18 @@ async function handlePost(context) {
     }
 
     if (action === 'redeem') {
+        const redeemRate = await consumeRateLimit(context, 'forum-redeem', 600, 10);
+        if (!redeemRate.allowed) {
+            return json({ error: '尝试次数太多，请稍后再试' }, { status: 429, 'Retry-After': String(redeemRate.retryAfter) }, context.request);
+        }
         const code = String(body.code || '').trim().toUpperCase();
         if (!/^[A-Z0-9]{6,12}$/.test(code)) return json({ error: '邀请码格式不对' }, { status: 400 }, context.request);
-        const invite = await SFS_DB.prepare(
-            "SELECT * FROM forum_invites WHERE code = ? AND used_by IS NULL AND (expires_at IS NULL OR expires_at > datetime('now'))"
-        ).bind(code).first();
-        if (!invite) return json({ error: '邀请码无效或已过期' }, { status: 404 }, context.request);
         const nick = String(body.nick || '管理员').trim().slice(0, 16) || '管理员';
-        await SFS_DB.prepare(
-            'UPDATE forum_invites SET used_by = ?, expires_at = NULL WHERE code = ?'
-        ).bind(myKey, code).run();
+        // 一条原子更新完成核销，防止同一个邀请码被两个请求同时兑换
+        const claimed = await SFS_DB.prepare(
+            "UPDATE forum_invites SET used_by = ?, expires_at = NULL WHERE code = ? AND used_by IS NULL AND (expires_at IS NULL OR expires_at > datetime('now')) RETURNING code"
+        ).bind(myKey, code).first();
+        if (!claimed) return json({ error: '邀请码无效或已过期' }, { status: 404 }, context.request);
         await upsertRole(SFS_DB, myKey, 'admin', nick);
         return json({ ok: true, role: 'admin' }, withCookie(), context.request);
     }

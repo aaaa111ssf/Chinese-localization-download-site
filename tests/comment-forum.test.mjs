@@ -138,8 +138,10 @@ function createForumDb() {
         }
         if (s.startsWith('UPDATE forum_invites SET used_by')) {
             const inv = state.invites.get(params[1]);
-            if (inv) inv.used_by = params[0];
-            return {};
+            if (!inv || inv.used_by) return { first: null };
+            inv.used_by = params[0];
+            inv.expires_at = null;
+            return { first: { code: inv.code } };
         }
         if (s.startsWith('INSERT INTO forum_invites')) {
             state.invites.set(params[0], { code: params[0], role: 'admin', created_by: params[1], used_by: null, expires_at: '2999-01-01 00:00:00' });
@@ -282,6 +284,8 @@ assert.match(code, /^[A-Z0-9]{8}$/);
 
 const redeemResp = await forumPost(forumCtx(guestReq({ action: 'redeem', code, nick: '管理员小助手' })));
 assert.equal(redeemResp.status, 200);
+const reuseResp = await forumPost(forumCtx(guestReq({ action: 'redeem', code, nick: '再来一次' })));
+assert.equal(reuseResp.status, 404, '同一个邀请码不能重复兑换');
 const afterRedeem = await (await forumGet(forumCtx(makeRequest('/api/forum', { headers: { Cookie: guestCookie } })))).json();
 assert.equal(afterRedeem.me.role, 'admin');
 
@@ -331,8 +335,13 @@ assert.equal(afterRevoke.me.role, 'user');
 const secondSetup = await forumPost(forumCtx(guestReq({ action: 'setup', password: 'another-secret' })));
 assert.equal(secondSetup.status, 409);
 
-// 口令错误无法登录
+// 口令错误无法登录，正确口令可以从新浏览器登录站主
 const wrongLogin = await forumPost(forumCtx(guestReq({ action: 'login', password: 'wrong-secret' })));
 assert.equal(wrongLogin.status, 403);
+const goodLogin = await forumPost(forumCtx(guestReq({ action: 'login', password: 'owner-secret' })));
+assert.equal(goodLogin.status, 200);
+assert.match(cfgHash, /^pbkdf2\$120000\$/, '口令应使用 PBKDF2 加盐哈希保存');
+const loggedIn = await (await forumGet(forumCtx(makeRequest('/api/forum', { headers: { Cookie: guestCookie } })))).json();
+assert.equal(loggedIn.me.role, 'owner');
 
 console.log('Comment and forum tests passed.');

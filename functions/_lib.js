@@ -24,8 +24,10 @@ export function getUserKey(request, cookieOverride = '') {
 export function ensureUserCookie(request) {
     const cookieHeader = request.headers.get('Cookie') || '';
     if (/sfs_uid=/.test(cookieHeader)) return null;
-    const uid = 'u' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
-    return `sfs_uid=${uid}; Path=/; Max-Age=31536000; SameSite=Lax; Secure`;
+    const bytes = new Uint8Array(16);
+    crypto.getRandomValues(bytes);
+    const uid = 'u' + Array.from(bytes).map(b => b.toString(16).padStart(2, '0')).join('');
+    return `sfs_uid=${uid}; Path=/; Max-Age=31536000; SameSite=Lax; Secure; HttpOnly`;
 }
 
 // 写入接口仅接受由本站同源页面或下列受信域名发起的 POST。
