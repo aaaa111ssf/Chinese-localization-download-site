@@ -5254,3 +5254,34 @@ body.no-animations .forum-like-btn:hover,
 body.no-animations .forum-share-btn:hover,
 html.lite .forum-like-btn:hover,
 html.lite .forum-share-btn:hover { animation: none; transform: none !important; }
+
+/* ============================================
+   交流区账号系统：登录注册面板
+   ============================================ */
+.forum-account-box { max-width: 440px; }
+.forum-account-btn {
+    max-width: 190px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.forum-account-body {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+.forum-account-body .forum-manage-block h4 { margin: 0; font-size: 0.94rem; }
+.forum-nick-field input[readonly],
+.forum-reply-nick[readonly] {
+    background: #f2f4f8;
+    color: #6b7687;
+    cursor: default;
+}
+body.dark-mode .forum-nick-field input[readonly],
+body.dark-mode .forum-reply-nick[readonly] {
+    background: #2a2f39;
+    color: #9aa7bb;
+}
+@media (max-width: 768px) {
+    .forum-account-btn { max-width: 150px; }
+}

@@ -43,7 +43,21 @@ const SCHEMA_STATEMENTS = [
       created_at TEXT DEFAULT (datetime('now')),
       PRIMARY KEY (target_type, target_id, user_key)
     )`,
-    'CREATE INDEX IF NOT EXISTS idx_forum_likes_target ON forum_likes(target_type, target_id)'
+    'CREATE INDEX IF NOT EXISTS idx_forum_likes_target ON forum_likes(target_type, target_id)',
+    `CREATE TABLE IF NOT EXISTS forum_accounts (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      username TEXT NOT NULL COLLATE NOCASE UNIQUE,
+      nick TEXT NOT NULL,
+      password_hash TEXT NOT NULL,
+      created_at TEXT DEFAULT (datetime('now'))
+    )`,
+    `CREATE TABLE IF NOT EXISTS forum_sessions (
+      token_hash TEXT PRIMARY KEY,
+      account_id INTEGER NOT NULL,
+      created_at TEXT DEFAULT (datetime('now')),
+      expires_at TEXT NOT NULL
+    )`,
+    'CREATE INDEX IF NOT EXISTS idx_forum_sessions_account ON forum_sessions(account_id)'
 ];
 let schemaReady = false;
 
@@ -119,6 +133,80 @@ async function makeInviteCode() {
     const bytes = new Uint8Array(8);
     crypto.getRandomValues(bytes);
     return Array.from(bytes).map(b => alphabet[b % alphabet.length]).join('');
+}
+
+// 从 Cookie 请求头里取某一个键的值
+function readCookieValue(request, name) {
+    const header = request.headers.get('Cookie') || '';
+    for (const part of header.split(';')) {
+        const index = part.indexOf('=');
+        if (index < 0) continue;
+        if (part.slice(0, index).trim() === name) return decodeURIComponent(part.slice(index + 1).trim());
+    }
+    return '';
+}
+
+function sessionCookie(token) {
+    return 'sfs_sid=' + token + '; Path=/; Max-Age=' + (30 * 86400) + '; HttpOnly; SameSite=Lax; Secure';
+}
+
+function clearSessionCookie() {
+    return 'sfs_sid=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax; Secure';
+}
+
+// 已登录账号用 acct:<id> 作为稳定身份，游客继续用浏览器 cookie 身份
+async function resolveIdentity(request, db) {
+    const token = readCookieValue(request, 'sfs_sid');
+    if (token && token.length >= 32) {
+        const tokenHash = await sha256(token);
+        const row = await db.prepare(
+            "SELECT s.account_id, a.username, a.nick FROM forum_sessions s JOIN forum_accounts a ON a.id = s.account_id WHERE s.token_hash = ? AND s.expires_at > datetime('now')"
+        ).bind(tokenHash).first();
+        if (row) {
+            return {
+                key: 'acct:' + row.account_id,
+                account: { id: row.account_id, username: row.username, nick: row.nick },
+                token: token,
+                cookie: null
+            };
+        }
+    }
+    const cookie = ensureUserCookie(request);
+    return { key: getUserKey(request, cookie || ''), account: null, token: '', cookie: cookie };
+}
+
+function validateUsername(raw) {
+    const username = String(raw || '').trim();
+    if (!/^[A-Za-z0-9_\u4e00-\u9fa5]{3,20}$/.test(username)) {
+        return { error: '用户名需为 3 到 20 位字母、数字、下划线或中文' };
+    }
+    return { username };
+}
+
+function validateAccountPassword(raw) {
+    const password = String(raw || '');
+    if (password.length < 8 || password.length > 64) return { error: '密码需为 8 到 64 位' };
+    return { password };
+}
+
+function validateNick(raw, fallback) {
+    const nick = String(raw || '').trim() || String(fallback || '').trim();
+    if (!nick) return { error: '请填写昵称' };
+    if (countChars(nick) > 16) return { error: '昵称最多 16 个字' };
+    if (/[\u0000-\u001f\u007f]/.test(nick)) return { error: '昵称包含非法字符' };
+    return { nick };
+}
+
+async function createSession(db, accountId) {
+    const bytes = new Uint8Array(32);
+    crypto.getRandomValues(bytes);
+    const token = Array.from(bytes).map(b => b.toString(16).padStart(2, '0')).join('');
+    const tokenHash = await sha256(token);
+    try { await db.prepare("DELETE FROM forum_sessions WHERE expires_at <= datetime('now')").run(); } catch (e) {}
+    await db.prepare(
+        "INSERT INTO forum_sessions (token_hash, account_id, expires_at) VALUES (?, ?, datetime('now', '+30 days'))"
+    ).bind(tokenHash, accountId).run();
+    return token;
 }
 
 function formatPost(row, me, myKey, avatar) {
@@ -215,7 +303,8 @@ async function handleGet(context) {
     const { SFS_DB } = context.env;
     if (!SFS_DB) return json({ error: '数据库未绑定（SFS_DB）' }, { status: 503 }, context.request);
     await ensureSchema(SFS_DB);
-    const meKey = getRequestKey(context.request);
+    const identity = await resolveIdentity(context.request, SFS_DB);
+    const meKey = identity.key;
     const me = await readRole(SFS_DB, meKey);
     const postsResult = await SFS_DB.prepare(
         'SELECT * FROM forum_posts ORDER BY pinned DESC, id DESC LIMIT 100'
@@ -253,7 +342,15 @@ async function handleGet(context) {
     const notice = await getConfig(SFS_DB, 'notice');
     return json({
         posts,
-        me: { role: me.role, roleLabel: ROLE_LABELS[me.role], nick: me.nick, avatar: avatarByUser.get(meKey) || '' },
+        me: {
+            role: me.role,
+            roleLabel: ROLE_LABELS[me.role],
+            nick: me.nick,
+            avatar: avatarByUser.get(meKey) || '',
+            loggedIn: Boolean(identity.account),
+            username: identity.account ? identity.account.username : '',
+            accountNick: identity.account ? identity.account.nick : ''
+        },
         notice,
         hasOwner: Boolean(ownerHash)
     }, { 'Cache-Control': 'no-store' }, context.request);
@@ -282,13 +379,90 @@ async function handlePost(context) {
     if (action !== 'set_avatar' && declared > MAX_BODY_BYTES) {
         return json({ error: '提交内容太长' }, { status: 413 }, context.request);
     }
-    const cookie = ensureUserCookie(context.request);
-    const myKey = getRequestKey(context.request, cookie || '');
+    const identity = await resolveIdentity(context.request, SFS_DB);
+    const myKey = identity.key;
+    const account = identity.account;
+    const cookie = identity.cookie;
     const withCookie = (headers) => {
         const out = Object.assign({ 'Cache-Control': 'no-store' }, headers || {});
         if (cookie) out['Set-Cookie'] = cookie;
         return out;
     };
+    const withSession = (setCookieValue) => ({ 'Cache-Control': 'no-store', 'Set-Cookie': setCookieValue });
+
+    // ---------- 账号系统：注册 / 登录 / 退出 / 改昵称 ----------
+    if (action === 'register') {
+        if (account) return json({ error: '请先退出当前账号再注册' }, { status: 400 }, context.request);
+        const rate = await consumeRateLimit(context, 'forum-register', 3600, 8);
+        if (!rate.allowed) {
+            return json({ error: '注册太频繁，请稍后再试' }, { status: 429, 'Retry-After': String(rate.retryAfter) }, context.request);
+        }
+        const checkedUser = validateUsername(body.username);
+        if (checkedUser.error) return json({ error: checkedUser.error }, { status: 400 }, context.request);
+        const checkedPass = validateAccountPassword(body.password);
+        if (checkedPass.error) return json({ error: checkedPass.error }, { status: 400 }, context.request);
+        const checkedNick = validateNick(body.nick, checkedUser.username);
+        if (checkedNick.error) return json({ error: checkedNick.error }, { status: 400 }, context.request);
+        const existing = await SFS_DB.prepare('SELECT id FROM forum_accounts WHERE username = ?').bind(checkedUser.username).first();
+        if (existing) return json({ error: '这个用户名已经被注册了' }, { status: 409 }, context.request);
+        const salt = makeSalt();
+        const passwordHash = 'pbkdf2$' + PBKDF2_ITERATIONS + '$' + salt + '$' + await hashPassword(checkedPass.password, salt);
+        const inserted = await SFS_DB.prepare(
+            "INSERT INTO forum_accounts (username, nick, password_hash, created_at) VALUES (?, ?, ?, datetime('now')) RETURNING id, username, nick"
+        ).bind(checkedUser.username, checkedNick.nick, passwordHash).first();
+        if (!inserted) return json({ error: '注册失败，请稍后再试' }, { status: 500 }, context.request);
+        const acctKey = 'acct:' + inserted.id;
+        // 把当前浏览器原有的管理身份和头像带到新账号，避免站主注册后权限丢失
+        const oldRole = await SFS_DB.prepare('SELECT role, nick FROM forum_roles WHERE user_key = ?').bind(myKey).first();
+        if (oldRole && ['owner', 'admin'].includes(oldRole.role)) {
+            await upsertRole(SFS_DB, acctKey, oldRole.role, checkedNick.nick);
+            await SFS_DB.prepare('DELETE FROM forum_roles WHERE user_key = ?').bind(myKey).run();
+        }
+        const oldProfile = await SFS_DB.prepare('SELECT avatar FROM forum_profiles WHERE user_key = ?').bind(myKey).first();
+        if (oldProfile && oldProfile.avatar) {
+            await SFS_DB.prepare(
+                "INSERT INTO forum_profiles (user_key, avatar, updated_at) VALUES (?, ?, datetime('now')) ON CONFLICT(user_key) DO UPDATE SET avatar = excluded.avatar, updated_at = datetime('now')"
+            ).bind(acctKey, oldProfile.avatar).run();
+        }
+        const token = await createSession(SFS_DB, inserted.id);
+        return json({ ok: true, account: { username: inserted.username, nick: inserted.nick } }, withSession(sessionCookie(token)), context.request);
+    }
+
+    if (action === 'login_account') {
+        const rate = await consumeRateLimit(context, 'forum-login', 600, 15);
+        if (!rate.allowed) {
+            return json({ error: '尝试次数太多，请稍后再试' }, { status: 429, 'Retry-After': String(rate.retryAfter) }, context.request);
+        }
+        const username = String(body.username || '').trim();
+        const password = String(body.password || '');
+        const acct = username
+            ? await SFS_DB.prepare('SELECT id, username, nick, password_hash FROM forum_accounts WHERE username = ?').bind(username).first()
+            : null;
+        const passed = acct ? await verifyOwnerPassword(acct.password_hash, password) : false;
+        if (!acct || !passed) return json({ error: '用户名或密码不正确' }, { status: 403 }, context.request);
+        const token = await createSession(SFS_DB, acct.id);
+        return json({ ok: true, account: { username: acct.username, nick: acct.nick } }, withSession(sessionCookie(token)), context.request);
+    }
+
+    if (action === 'logout_account') {
+        if (identity.token) {
+            const tokenHash = await sha256(identity.token);
+            await SFS_DB.prepare('DELETE FROM forum_sessions WHERE token_hash = ?').bind(tokenHash).run();
+        }
+        return json({ ok: true }, withSession(clearSessionCookie()), context.request);
+    }
+
+    if (action === 'update_account') {
+        if (!account) return json({ error: '请先登录账号' }, { status: 401 }, context.request);
+        const checkedNick = validateNick(body.nick, account.nick);
+        if (checkedNick.error) return json({ error: checkedNick.error }, { status: 400 }, context.request);
+        const nick = checkedNick.nick;
+        await SFS_DB.prepare('UPDATE forum_accounts SET nick = ? WHERE id = ?').bind(nick, account.id).run();
+        await SFS_DB.prepare('UPDATE forum_posts SET nick = ? WHERE user_key = ?').bind(nick, myKey).run();
+        await SFS_DB.prepare('UPDATE forum_replies SET nick = ? WHERE user_key = ?').bind(nick, myKey).run();
+        await SFS_DB.prepare('UPDATE forum_roles SET nick = ? WHERE user_key = ?').bind(nick, myKey).run();
+        return json({ ok: true, nick: nick }, withCookie(), context.request);
+    }
 
     // 登录/设置口令限制更严，防止爆破
     if (action === 'setup' || action === 'login') {
@@ -379,7 +553,7 @@ async function handlePost(context) {
 
     if (action === 'post') {
         const maxLen = me.role === 'user' ? USER_MAX_LENGTH : STAFF_MAX_LENGTH;
-        const checked = validatePost(body.nick, body.content, body.modRef, maxLen);
+        const checked = validatePost(account ? account.nick : body.nick, body.content, body.modRef, maxLen);
         if (checked.error) return json({ error: checked.error }, { status: 400 }, context.request);
 
         if (me.role === 'user') {
@@ -399,7 +573,7 @@ async function handlePost(context) {
             if (dup) return json({ error: '请勿重复发布相同内容' }, { status: 429 }, context.request);
         }
 
-        const nick = me.role === 'user' ? checked.nick : (me.nick || checked.nick);
+        const nick = account ? account.nick : (me.role === 'user' ? checked.nick : (me.nick || checked.nick));
         // 用 RETURNING 直接拿新帖，避免 last_insert_rowid 在 D1 多连接下取不到导致 500
         const created = await SFS_DB.prepare(
             'INSERT INTO forum_posts (user_key, nick, role, content, mod_ref) VALUES (?, ?, ?, ?, ?) RETURNING *'
@@ -434,7 +608,7 @@ async function handlePost(context) {
         const post = await SFS_DB.prepare('SELECT id, user_key FROM forum_posts WHERE id = ?').bind(postId).first();
         if (!post) return json({ error: '帖子不存在或已删除' }, { status: 404 }, context.request);
         const maxLen = me.role === 'user' ? USER_MAX_LENGTH : STAFF_MAX_LENGTH;
-        const checked = validatePost(body.nick, body.content, '', maxLen);
+        const checked = validatePost(account ? account.nick : body.nick, body.content, '', maxLen);
         if (checked.error) return json({ error: checked.error }, { status: 400 }, context.request);
         let replyToId = Number.parseInt(body.replyToId, 10);
         let replyToNick = '';
@@ -463,7 +637,7 @@ async function handlePost(context) {
             ).bind(myKey, postId, checked.content).first();
             if (dup) return json({ error: '请勿重复发布相同内容' }, { status: 429 }, context.request);
         }
-        const nick = me.role === 'user' ? checked.nick : (me.nick || checked.nick);
+        const nick = account ? account.nick : (me.role === 'user' ? checked.nick : (me.nick || checked.nick));
         const created = await SFS_DB.prepare(
             'INSERT INTO forum_replies (post_id, user_key, nick, role, reply_to_id, reply_to_nick, content) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING *'
         ).bind(postId, myKey, nick, me.role, replyToId, replyToNick, checked.content).first();

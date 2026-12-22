@@ -102,7 +102,7 @@ function createForumDb() {
         replies: [],
         roles: new Map(),
         invites: new Map(),
-        config: new Map(), profiles: new Map(), likes: [],
+        config: new Map(), profiles: new Map(), likes: [], accounts: [], sessions: new Map(), nextAccountId: 1,
         nextId: 1,
         nextReplyId: 1,
         lastId: 0
@@ -169,6 +169,53 @@ function createForumDb() {
         }
         if (s.startsWith('SELECT * FROM forum_posts WHERE id = last_insert_rowid()')) {
             return { first: state.posts.find(p => p.id === state.lastId) || null };
+        }
+        if (s.startsWith('SELECT id FROM forum_accounts WHERE username = ?')) {
+            const name = String(params[0] || '').toLowerCase();
+            const acc = state.accounts.find(a => a.username.toLowerCase() === name);
+            return { first: acc ? { id: acc.id } : null };
+        }
+        if (s.startsWith('INSERT INTO forum_accounts')) {
+            const acc = { id: state.nextAccountId++, username: params[0], nick: params[1], password_hash: params[2] };
+            state.accounts.push(acc);
+            return { first: { id: acc.id, username: acc.username, nick: acc.nick } };
+        }
+        if (s.startsWith('SELECT id, username, nick, password_hash FROM forum_accounts WHERE username = ?')) {
+            const name = String(params[0] || '').toLowerCase();
+            const acc = state.accounts.find(a => a.username.toLowerCase() === name);
+            return { first: acc ? Object.assign({}, acc) : null };
+        }
+        if (s.startsWith('UPDATE forum_accounts SET nick = ? WHERE id = ?')) {
+            const acc = state.accounts.find(a => a.id === params[1]);
+            if (acc) acc.nick = params[0];
+            return {};
+        }
+        if (s.startsWith('SELECT s.account_id, a.username, a.nick FROM forum_sessions s JOIN forum_accounts a')) {
+            const session = state.sessions.get(params[0]);
+            const acc = session ? state.accounts.find(a => a.id === session.account_id) : null;
+            return { first: acc ? { account_id: acc.id, username: acc.username, nick: acc.nick } : null };
+        }
+        if (s.startsWith('INSERT INTO forum_sessions')) {
+            state.sessions.set(params[0], { account_id: params[1], expires_at: '2999-01-01 00:00:00' });
+            return {};
+        }
+        if (s.startsWith('DELETE FROM forum_sessions WHERE expires_at')) return {};
+        if (s.startsWith('DELETE FROM forum_sessions WHERE token_hash = ?')) {
+            state.sessions.delete(params[0]);
+            return {};
+        }
+        if (s.startsWith('UPDATE forum_posts SET nick = ? WHERE user_key = ?')) {
+            state.posts.forEach(p => { if (p.user_key === params[1]) p.nick = params[0]; });
+            return {};
+        }
+        if (s.startsWith('UPDATE forum_replies SET nick = ? WHERE user_key = ?')) {
+            state.replies.forEach(r => { if (r.user_key === params[1]) r.nick = params[0]; });
+            return {};
+        }
+        if (s.startsWith('UPDATE forum_roles SET nick = ? WHERE user_key = ?')) {
+            const role = state.roles.get(params[1]);
+            if (role) role.nick = params[0];
+            return {};
         }
         if (s.startsWith('SELECT target_type, target_id, COUNT(*) AS count FROM forum_likes GROUP BY')) {
             const grouped = new Map();
@@ -626,5 +673,71 @@ assert.equal(likeMissing.status, 404);
 // 删除回复后对应点赞一并清掉
 await forumPost(forumCtx(makeRequest('/api/forum', { method: 'POST', body: { action: 'delete_reply', id: ownerSelfData.reply.id }, headers: { Cookie: ownerCookie } })));
 assert.equal(db.state.likes.some(l => l.target_type === 'reply' && l.target_id === ownerSelfData.reply.id), false, '删回复应清掉它的赞');
+
+/* ---------------- 账号系统测试 ---------------- */
+const accountReq = (body, cookie, ip='203.0.113.60') => makeRequest('/api/forum', {
+    method: 'POST', body,
+    headers: Object.assign({ 'CF-Connecting-IP': ip }, cookie ? { Cookie: cookie } : {})
+});
+
+// 注册后拿到会话 cookie，GET 能识别登录状态
+const regRes = await forumPost(forumCtx(accountReq({ action: 'register', username: 'Alice_01', password: 'alice-pass-123', nick: '爱丽丝' })));
+assert.equal(regRes.status, 200);
+const regData = await regRes.json();
+assert.equal(regData.account.username, 'Alice_01');
+const sidCookie = regRes.headers.get('set-cookie').split(';')[0];
+assert.match(sidCookie, /^sfs_sid=/);
+const accView = await (await forumGet(forumCtx(makeRequest('/api/forum', { headers: { Cookie: sidCookie } })))).json();
+assert.equal(accView.me.loggedIn, true);
+assert.equal(accView.me.username, 'Alice_01');
+assert.equal(accView.me.accountNick, '爱丽丝');
+assert.equal(accView.me.role, 'user');
+
+// 登录后发帖强制使用账号昵称，不理会请求里伪造的昵称
+const accPostRes = await forumPost(forumCtx(accountReq({ action: 'post', nick: '假名', content: '账号发的帖子' }, sidCookie, '203.0.113.61')));
+assert.equal(accPostRes.status, 200);
+const accPostData = await accPostRes.json();
+assert.equal(accPostData.post.nick, '爱丽丝');
+assert.equal(accPostData.post.mine, true);
+
+// 重名检测不区分大小写
+const dupReg = await forumPost(forumCtx(accountReq({ action: 'register', username: 'alice_01', password: 'another-pass-123' }, 'sfs_uid=reg-other')));
+assert.equal(dupReg.status, 409);
+
+// 错密码拒绝，正确密码可在“另一台设备”登录
+const badLogin = await forumPost(forumCtx(accountReq({ action: 'login_account', username: 'Alice_01', password: 'wrong-password' })));
+assert.equal(badLogin.status, 403);
+const loginRes = await forumPost(forumCtx(accountReq({ action: 'login_account', username: 'alice_01', password: 'alice-pass-123' })));
+assert.equal(loginRes.status, 200);
+const sid2 = loginRes.headers.get('set-cookie').split(';')[0];
+
+// 新设备点赞、改昵称，旧设备也能看到同一账号的数据
+const acctLike = await forumPost(forumCtx(accountReq({ action: 'like', targetType: 'post', targetId: accPostData.post.id }, sid2, '203.0.113.62')));
+assert.equal((await acctLike.json()).liked, true);
+const nickUpd = await forumPost(forumCtx(accountReq({ action: 'update_account', nick: '爱丽丝二号' }, sid2)));
+assert.equal(nickUpd.status, 200);
+const afterNick = await (await forumGet(forumCtx(makeRequest('/api/forum', { headers: { Cookie: sidCookie } })))).json();
+const updatedPost = afterNick.posts.find(p => p.id === accPostData.post.id);
+assert.equal(updatedPost.nick, '爱丽丝二号', '改名后历史帖子应同步显示新昵称');
+assert.equal(updatedPost.liked, true, '另一台设备点的赞，本设备登录同一账号也应是已赞');
+assert.equal(afterNick.me.accountNick, '爱丽丝二号');
+
+// 退出后旧会话失效
+const logoutRes = await forumPost(forumCtx(accountReq({ action: 'logout_account' }, sid2)));
+assert.equal(logoutRes.status, 200);
+const afterLogout = await (await forumGet(forumCtx(makeRequest('/api/forum', { headers: { Cookie: sid2 } })))).json();
+assert.equal(afterLogout.me.loggedIn, false);
+
+// 站主在当前浏览器注册账号时，站主身份和权限自动带到账号上
+const ownerReg = await forumPost(forumCtx(makeRequest('/api/forum', {
+    method: 'POST',
+    body: { action: 'register', username: 'owner_acct', password: 'owner-account-pass', nick: '站主账号' },
+    headers: { Cookie: ownerCookie, 'CF-Connecting-IP': '203.0.113.63' }
+})));
+assert.equal(ownerReg.status, 200);
+const ownerSid = ownerReg.headers.get('set-cookie').split(';')[0];
+const ownerAccView = await (await forumGet(forumCtx(makeRequest('/api/forum', { headers: { Cookie: ownerSid } })))).json();
+assert.equal(ownerAccView.me.role, 'owner', '站主注册账号后应保留站主身份');
+assert.equal(ownerAccView.me.loggedIn, true);
 
 console.log('Comment and forum tests passed.');
