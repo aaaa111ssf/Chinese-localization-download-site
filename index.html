@@ -57,7 +57,7 @@
     <link rel="icon" type="image/png" sizes="192x192" href="android-chrome-192x192.png">
     <link rel="icon" type="image/png" sizes="512x512" href="android-chrome-512x512.png">
     
-    <link rel="stylesheet" href="style.min.css?v=20261222-6">
+    <link rel="stylesheet" href="style.min.css?v=20261222-7">
     <!-- 结构化数据：WebSite + SearchAction -->
     <script type="application/ld+json">
     {
@@ -435,10 +435,14 @@
                         <span>昵称</span>
                         <input type="text" id="forumNick" maxlength="16" placeholder="怎么称呼你" autocomplete="nickname">
                     </label>
-                    <button type="button" class="forum-ref-btn" id="forumRefBtn">引用模组卡片</button>
+                    <div class="forum-composer-tools">
+                        <button type="button" class="forum-ref-btn" id="forumRefBtn">引用模组卡片</button>
+                        <button type="button" class="forum-ref-btn forum-emoji-btn" id="forumEmojiBtn" data-emoji-toggle="main" aria-expanded="false">表情</button>
+                    </div>
                 </div>
                 <div class="forum-ref-preview" id="forumRefPreview" hidden></div>
                 <textarea id="forumContent" class="forum-editor" maxlength="500" rows="3" placeholder="说点什么…（友善发言，链接不超过 2 个）"></textarea>
+                <div class="forum-emoji-panel" data-emoji-panel="main" hidden></div>
                 <div class="forum-composer-foot">
                     <span class="forum-counter" id="forumCounter">0 / 300</span>
                     <button type="button" class="forum-submit-btn" id="forumSubmitBtn">发布</button>
@@ -1001,7 +1005,7 @@
     <!-- ============================================
          JavaScript
          ============================================ -->
-    <script src="app.min.js?v=20261222-6" defer></script>
+    <script src="app.min.js?v=20261222-7" defer></script>
 
     <!-- 注册 Service Worker -->
     <script>

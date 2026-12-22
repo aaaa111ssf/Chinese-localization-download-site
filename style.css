@@ -5285,3 +5285,84 @@ body.dark-mode .forum-reply-nick[readonly] {
 @media (max-width: 768px) {
     .forum-account-btn { max-width: 150px; }
 }
+
+/* ============================================
+   交流区表情包：表情选择器与大贴图显示
+   ============================================ */
+.forum-emoji-panel {
+    border: 1px solid #dfe4ed;
+    border-radius: 12px;
+    background: #fff;
+    padding: 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    box-shadow: 0 8px 22px rgba(25, 36, 54, 0.08);
+}
+.forum-emoji-panel[hidden] { display: none; }
+body.dark-mode .forum-emoji-panel { background: #1e2229; border-color: #3a4252; box-shadow: 0 8px 22px rgba(0, 0, 0, 0.3); }
+.forum-emoji-tabs { display: flex; gap: 4px; flex-wrap: wrap; }
+.forum-emoji-tab {
+    border: 0;
+    background: #f2f4f8;
+    color: #5d6879;
+    border-radius: 7px;
+    padding: 4px 10px;
+    font-size: 0.75rem;
+    font-weight: 600;
+    cursor: pointer;
+    font-family: inherit;
+    transition: background-color 0.18s ease, color 0.18s ease;
+}
+.forum-emoji-tab:hover { background: #e9edf5; color: #111; }
+.forum-emoji-tab.active { background: #111; color: #fff; }
+body.dark-mode .forum-emoji-tab { background: #2a2f39; color: #a8b4c6; }
+body.dark-mode .forum-emoji-tab:hover { background: #343b48; color: #fff; }
+body.dark-mode .forum-emoji-tab.active { background: #e8eef7; color: #111; }
+.forum-emoji-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(34px, 1fr));
+    gap: 2px;
+    max-height: 190px;
+    overflow-y: auto;
+    padding-right: 2px;
+}
+.forum-emoji-item {
+    border: 0;
+    background: transparent;
+    border-radius: 8px;
+    height: 36px;
+    font-size: 1.35rem;
+    line-height: 1;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-family: "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif;
+    transition: background-color 0.15s ease, transform 0.15s ease;
+}
+.forum-emoji-item:hover { background: #f1f4f9; transform: scale(1.1); }
+.forum-emoji-item:active { transform: scale(0.95); }
+body.dark-mode .forum-emoji-item:hover { background: #2d3440; }
+.forum-emoji-hint { font-size: 0.72rem; color: #8b95a5; line-height: 1.5; }
+body.dark-mode .forum-emoji-hint { color: #97a3b6; }
+.forum-reply-head-actions { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; }
+.forum-reply-composer .forum-emoji-panel { box-shadow: none; }
+.forum-post-text.is-sticker,
+.forum-reply-text.is-sticker {
+    font-size: 2.1rem;
+    line-height: 1.35;
+    letter-spacing: 3px;
+    word-break: break-word;
+    font-family: "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif;
+}
+.forum-reply-text.is-sticker { font-size: 1.65rem; letter-spacing: 2px; }
+body.no-animations .forum-emoji-item:hover,
+html.lite .forum-emoji-item:hover { transform: none; }
+@media (max-width: 768px) {
+    .forum-emoji-grid { grid-template-columns: repeat(auto-fill, minmax(38px, 1fr)); max-height: 170px; }
+    .forum-emoji-item { height: 40px; font-size: 1.45rem; }
+}
+
+/* 主输入框右侧按钮组：手机端整组换行 */
+.forum-composer-tools { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }

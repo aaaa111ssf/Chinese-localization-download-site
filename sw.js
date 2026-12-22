@@ -1,7 +1,7 @@
-const CACHE_VERSION = 'sfs-v30-20261222';
+const CACHE_VERSION = 'sfs-v31-20261222';
 // 首次访问也能保留首页运行需要的文件。图片和可选内容只在访问后缓存。
 const PRECACHE = [
-  '/', '/style.min.css?v=20261222-6', '/app.min.js?v=20261222-6',
+  '/', '/style.min.css?v=20261222-7', '/app.min.js?v=20261222-7',
   '/data/data.json?v=20261215-1', '/android-chrome-192x192.png'
 ];
 

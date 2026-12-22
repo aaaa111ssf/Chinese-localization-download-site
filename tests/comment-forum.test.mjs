@@ -740,4 +740,9 @@ const ownerAccView = await (await forumGet(forumCtx(makeRequest('/api/forum', { 
 assert.equal(ownerAccView.me.role, 'owner', '站主注册账号后应保留站主身份');
 assert.equal(ownerAccView.me.loggedIn, true);
 
+// 表情内容正常保存和返回
+const emojiPost = await forumPost(forumCtx(accountReq({ action: 'post', nick: '表情党', content: '😂🔥👍' }, 'sfs_uid=emoji-user', '203.0.113.70')));
+assert.equal(emojiPost.status, 200);
+assert.equal((await emojiPost.json()).post.content, '😂🔥👍');
+
 console.log('Comment and forum tests passed.');
