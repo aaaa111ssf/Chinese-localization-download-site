@@ -102,7 +102,7 @@ function createForumDb() {
         replies: [],
         roles: new Map(),
         invites: new Map(),
-        config: new Map(),
+        config: new Map(), profiles: new Map(),
         nextId: 1,
         nextReplyId: 1,
         lastId: 0
@@ -170,6 +170,20 @@ function createForumDb() {
         if (s.startsWith('SELECT * FROM forum_posts WHERE id = last_insert_rowid()')) {
             return { first: state.posts.find(p => p.id === state.lastId) || null };
         }
+        if (s.startsWith('SELECT user_key, avatar FROM forum_profiles LIMIT')) {
+            return { all: [...state.profiles.entries()].map(([user_key, avatar]) => ({ user_key, avatar })) };
+        }
+        if (s.startsWith('SELECT avatar FROM forum_profiles WHERE user_key = ?')) {
+            return { first: state.profiles.has(params[0]) ? { avatar: state.profiles.get(params[0]) } : null };
+        }
+        if (s.startsWith('INSERT INTO forum_profiles')) {
+            state.profiles.set(params[0], params[1]);
+            return {};
+        }
+        if (s.startsWith('DELETE FROM forum_profiles WHERE user_key = ?')) {
+            state.profiles.delete(params[0]);
+            return {};
+        }
         if (s.startsWith('SELECT * FROM forum_replies ORDER BY id ASC')) {
             return { all: state.replies.slice().sort((a, b) => a.id - b.id).map(r => Object.assign({}, r)) };
         }
@@ -205,6 +219,10 @@ function createForumDb() {
         if (s.startsWith('SELECT * FROM forum_posts ORDER BY pinned DESC, id DESC')) {
             const list = state.posts.slice().sort((a, b) => (b.pinned - a.pinned) || (b.id - a.id));
             return { all: list.map(p => Object.assign({}, p)) };
+        }
+        if (s.startsWith('SELECT id, user_key FROM forum_posts WHERE id = ?')) {
+            const p = state.posts.find(x => x.id === params[0]);
+            return { first: p ? { id: p.id, user_key: p.user_key } : null };
         }
         if (s.startsWith('SELECT * FROM forum_posts WHERE id = ?')) {
             const p = state.posts.find(x => x.id === params[0]);
@@ -323,6 +341,8 @@ const reuseResp = await forumPost(forumCtx(guestReq({ action: 'redeem', code, ni
 assert.equal(reuseResp.status, 404, '同一个邀请码不能重复兑换');
 const afterRedeem = await (await forumGet(forumCtx(makeRequest('/api/forum', { headers: { Cookie: guestCookie } })))).json();
 assert.equal(afterRedeem.me.role, 'admin');
+const adminSeesOwnerPost = afterRedeem.posts.find(p => p.id === ownerPostData.post.id);
+assert.equal(adminSeesOwnerPost.canDelete, false, '管理员不应看到删除站主帖的入口');
 
 // 管理员可以置顶/删除访客帖子，但不能删除站主帖子，也不能动站主设置
 const pinResp = await forumPost(forumCtx(guestReq({ action: 'pin', id: guestPostData.post.id, pinned: true })));
@@ -467,6 +487,36 @@ const adminDeleteReply = await forumPost(forumCtx(makeRequest('/api/forum', {
 })));
 assert.equal(adminDeleteReply.status, 200);
 
+// 楼主回复自己的帖子带楼主标识，别人回复则没有
+const ownerSelfReply = await forumPost(forumCtx(makeRequest('/api/forum', {
+    method: 'POST',
+    body: { action: 'reply', postId: ownerPostData.post.id, nick: '站主', content: '楼主自己的回复' },
+    headers: { Cookie: ownerCookie }
+})));
+assert.equal(ownerSelfReply.status, 200);
+const ownerSelfData = await ownerSelfReply.json();
+assert.equal(ownerSelfData.reply.isOp, true, '帖子作者回复自己的帖子应标记楼主');
+const guestOnOwner = await forumPost(forumCtx(makeRequest('/api/forum', {
+    method: 'POST',
+    body: { action: 'reply', postId: ownerPostData.post.id, nick: '路过', content: '回复站主的帖子' },
+    headers: { Cookie: 'sfs_uid=reply-owner-guest', 'CF-Connecting-IP': '203.0.113.30' }
+})));
+assert.equal(guestOnOwner.status, 200);
+assert.equal((await guestOnOwner.json()).reply.isOp, false);
+
+// 管理员不能删除站主的帖子或回复
+const invite2 = await (await forumPost(forumCtx(makeRequest('/api/forum', {
+    method: 'POST', body: { action: 'invite' }, headers: { Cookie: ownerCookie }
+})))).json();
+const admin2Req = (body) => makeRequest('/api/forum', {
+    method: 'POST', body,
+    headers: { Cookie: 'sfs_uid=admin-2', 'CF-Connecting-IP': '203.0.113.31' }
+});
+const redeem2 = await forumPost(forumCtx(admin2Req({ action: 'redeem', code: invite2.code, nick: '管理员2' })));
+assert.equal(redeem2.status, 200);
+assert.equal((await forumPost(forumCtx(admin2Req({ action: 'delete', id: ownerPostData.post.id })))).status, 403, '管理员不能删除站主的帖子');
+assert.equal((await forumPost(forumCtx(admin2Req({ action: 'delete_reply', id: ownerSelfData.reply.id })))).status, 403, '管理员不能删除站主的回复');
+
 // 删帖会连带清掉该帖的回复
 const delPost = await forumPost(forumCtx(makeRequest('/api/forum', {
     method: 'POST',
@@ -476,5 +526,30 @@ const delPost = await forumPost(forumCtx(makeRequest('/api/forum', {
 assert.equal(delPost.status, 200);
 const afterDel = await (await forumGet(forumCtx(makeRequest('/api/forum')))).json();
 assert.equal(afterDel.posts.some(p => p.id === replyPostId), false);
+
+// 头像：保存后返回给本人，发帖/回复会自动带上
+const tinyAvatar = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+const avatarReq = (body, cookie='sfs_uid=avatar-user') => makeRequest('/api/forum', {
+    method: 'POST', body,
+    headers: { Cookie: cookie, 'CF-Connecting-IP': '203.0.113.40' }
+});
+const badAvatar = await forumPost(forumCtx(avatarReq({ action: 'set_avatar', avatar: 'javascript:alert(1)' })));
+assert.equal(badAvatar.status, 400, '非图片格式的头像应被拒绝');
+const bigAvatar = await forumPost(forumCtx(avatarReq({ action: 'set_avatar', avatar: tinyAvatar + 'A'.repeat(40001) })));
+assert.equal(bigAvatar.status, 400, '过大的头像应被拒绝');
+const setAvatar = await forumPost(forumCtx(avatarReq({ action: 'set_avatar', avatar: tinyAvatar })));
+assert.equal(setAvatar.status, 200);
+const avatarPostRes = await forumPost(forumCtx(avatarReq({ action: 'post', nick: '头像用户', content: '带头像的帖子' }, 'sfs_uid=avatar-user')));
+assert.equal(avatarPostRes.status, 200);
+const avatarPostData = await avatarPostRes.json();
+assert.equal(avatarPostData.post.avatar, tinyAvatar, '发帖应带上头像');
+const avatarView = await (await forumGet(forumCtx(makeRequest('/api/forum', { headers: { Cookie: 'sfs_uid=avatar-user' } })))).json();
+assert.equal(avatarView.me.avatar, tinyAvatar, 'GET 应返回本人头像');
+const avatarReplyRes = await forumPost(forumCtx(avatarReq({ action: 'reply', postId: avatarPostData.post.id, nick: '头像用户', content: '带头像的回复' }, 'sfs_uid=avatar-user')));
+assert.equal((await avatarReplyRes.json()).reply.avatar, tinyAvatar, '回复应带上头像');
+const clearAvatar = await forumPost(forumCtx(avatarReq({ action: 'set_avatar', avatar: '' }, 'sfs_uid=avatar-user')));
+assert.equal(clearAvatar.status, 200);
+const clearedView = await (await forumGet(forumCtx(makeRequest('/api/forum', { headers: { Cookie: 'sfs_uid=avatar-user' } })))).json();
+assert.equal(clearedView.me.avatar, '', '清除头像后应为空');
 
 console.log('Comment and forum tests passed.');

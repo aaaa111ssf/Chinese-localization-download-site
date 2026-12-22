@@ -4,6 +4,7 @@
 import { consumeMinInterval, consumeRateLimit, ensureUserCookie, getUserKey, isSameOriginWrite, json } from '../_lib.js';
 
 const MAX_BODY_BYTES = 8192;
+const MAX_AVATAR_BODY_BYTES = 100000;
 const USER_MAX_LENGTH = 300;
 const STAFF_MAX_LENGTH = 500;
 const MAX_PINNED = 3;
@@ -32,7 +33,11 @@ const SCHEMA_STATEMENTS = [
       reply_to_id INTEGER, reply_to_nick TEXT NOT NULL DEFAULT '',
       content TEXT NOT NULL, created_at TEXT DEFAULT (datetime('now'))
     )`,
-    'CREATE INDEX IF NOT EXISTS idx_forum_replies_post ON forum_replies(post_id, id)'
+    'CREATE INDEX IF NOT EXISTS idx_forum_replies_post ON forum_replies(post_id, id)',
+    `CREATE TABLE IF NOT EXISTS forum_profiles (
+      user_key TEXT PRIMARY KEY, avatar TEXT NOT NULL DEFAULT '',
+      updated_at TEXT DEFAULT (datetime('now'))
+    )`
 ];
 let schemaReady = false;
 
@@ -110,7 +115,7 @@ async function makeInviteCode() {
     return Array.from(bytes).map(b => alphabet[b % alphabet.length]).join('');
 }
 
-function formatPost(row, me, myKey) {
+function formatPost(row, me, myKey, avatar) {
     if (!row) return null;
     const role = ['owner', 'admin'].includes(row.role) ? row.role : 'user';
     const isOwner = me.role === 'owner';
@@ -125,12 +130,13 @@ function formatPost(row, me, myKey) {
         pinned: Boolean(row.pinned),
         createdAt: row.created_at || '',
         mine: row.user_key === myKey,
+        avatar: avatar || '',
         canDelete: isOwner || (me.role === 'admin' && role !== 'owner'),
         canPin: isStaff
     };
 }
 
-function formatReply(row, me, myKey) {
+function formatReply(row, me, myKey, isOp, avatar) {
     if (!row) return null;
     const role = ['owner', 'admin'].includes(row.role) ? row.role : 'user';
     const canDelete = me.role === 'owner' || (me.role === 'admin' && role !== 'owner');
@@ -145,6 +151,8 @@ function formatReply(row, me, myKey) {
         content: row.content,
         createdAt: row.created_at || '',
         mine: row.user_key === myKey,
+        isOp: Boolean(isOp),
+        avatar: avatar || '',
         canDelete
     };
 }
@@ -205,19 +213,22 @@ async function handleGet(context) {
     const repliesResult = await SFS_DB.prepare(
         'SELECT * FROM forum_replies ORDER BY id ASC LIMIT 500'
     ).all();
+    const ownerByPost = new Map((postsResult.results || []).map(row => [row.id, row.user_key]));
+    const profileResult = await SFS_DB.prepare('SELECT user_key, avatar FROM forum_profiles LIMIT 1000').all();
+    const avatarByUser = new Map((profileResult.results || []).map(row => [row.user_key, row.avatar || '']));
     const repliesByPost = new Map();
     for (const row of (repliesResult.results || [])) {
         if (!repliesByPost.has(row.post_id)) repliesByPost.set(row.post_id, []);
-        repliesByPost.get(row.post_id).push(formatReply(row, me, meKey));
+        repliesByPost.get(row.post_id).push(formatReply(row, me, meKey, ownerByPost.get(row.post_id) === row.user_key, avatarByUser.get(row.user_key)));
     }
-    const posts = (postsResult.results || []).map(row => Object.assign(formatPost(row, me, meKey), {
+    const posts = (postsResult.results || []).map(row => Object.assign(formatPost(row, me, meKey, avatarByUser.get(row.user_key)), {
         replies: repliesByPost.get(row.id) || []
     }));
     const ownerHash = await getConfig(SFS_DB, 'owner_hash');
     const notice = await getConfig(SFS_DB, 'notice');
     return json({
         posts,
-        me: { role: me.role, roleLabel: ROLE_LABELS[me.role], nick: me.nick },
+        me: { role: me.role, roleLabel: ROLE_LABELS[me.role], nick: me.nick, avatar: avatarByUser.get(meKey) || '' },
         notice,
         hasOwner: Boolean(ownerHash)
     }, { 'Cache-Control': 'no-store' }, context.request);
@@ -232,7 +243,7 @@ async function handlePost(context) {
     await ensureSchema(SFS_DB);
 
     const declared = Number(context.request.headers.get('Content-Length') || 0);
-    if (declared > MAX_BODY_BYTES) return json({ error: '提交内容太长' }, { status: 413 }, context.request);
+    if (declared > MAX_AVATAR_BODY_BYTES) return json({ error: '提交内容太长' }, { status: 413 }, context.request);
     let body;
     try {
         body = await context.request.json();
@@ -242,6 +253,10 @@ async function handlePost(context) {
     if (!body || typeof body.action !== 'string') return json({ error: '缺少操作类型' }, { status: 400 }, context.request);
 
     const action = body.action;
+    // 只有上传头像才允许较大的请求体
+    if (action !== 'set_avatar' && declared > MAX_BODY_BYTES) {
+        return json({ error: '提交内容太长' }, { status: 413 }, context.request);
+    }
     const cookie = ensureUserCookie(context.request);
     const myKey = getRequestKey(context.request, cookie || '');
     const withCookie = (headers) => {
@@ -337,13 +352,33 @@ async function handlePost(context) {
             'INSERT INTO forum_posts (user_key, nick, role, content, mod_ref) VALUES (?, ?, ?, ?, ?) RETURNING *'
         ).bind(myKey, nick, me.role, checked.content, checked.modRef).first();
         if (!created) return json({ error: '发帖失败，请重试' }, { status: 500 }, context.request);
-        return json({ ok: true, post: formatPost(created, me, myKey) }, withCookie(), context.request);
+        const avatarRow = await SFS_DB.prepare('SELECT avatar FROM forum_profiles WHERE user_key = ?').bind(myKey).first();
+        return json({ ok: true, post: formatPost(created, me, myKey, avatarRow ? avatarRow.avatar : '') }, withCookie(), context.request);
+    }
+
+    if (action === 'set_avatar') {
+        const avatar = String(body.avatar || '');
+        if (avatar && (!/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(avatar) || avatar.length > 40000)) {
+            return json({ error: '头像格式不支持或文件过大' }, { status: 400 }, context.request);
+        }
+        const rate = await consumeRateLimit(context, 'forum-avatar', 600, 12);
+        if (!rate.allowed) {
+            return json({ error: '改头像太频繁，请稍后再试' }, { status: 429, 'Retry-After': String(rate.retryAfter) }, context.request);
+        }
+        if (avatar) {
+            await SFS_DB.prepare(
+                "INSERT INTO forum_profiles (user_key, avatar, updated_at) VALUES (?, ?, datetime('now')) ON CONFLICT(user_key) DO UPDATE SET avatar = excluded.avatar, updated_at = datetime('now')"
+            ).bind(myKey, avatar).run();
+        } else {
+            await SFS_DB.prepare('DELETE FROM forum_profiles WHERE user_key = ?').bind(myKey).run();
+        }
+        return json({ ok: true, avatar }, withCookie(), context.request);
     }
 
     if (action === 'reply') {
         const postId = Number.parseInt(body.postId, 10);
         if (!Number.isFinite(postId)) return json({ error: '缺少要回复的帖子' }, { status: 400 }, context.request);
-        const post = await SFS_DB.prepare('SELECT id FROM forum_posts WHERE id = ?').bind(postId).first();
+        const post = await SFS_DB.prepare('SELECT id, user_key FROM forum_posts WHERE id = ?').bind(postId).first();
         if (!post) return json({ error: '帖子不存在或已删除' }, { status: 404 }, context.request);
         const maxLen = me.role === 'user' ? USER_MAX_LENGTH : STAFF_MAX_LENGTH;
         const checked = validatePost(body.nick, body.content, '', maxLen);
@@ -380,7 +415,8 @@ async function handlePost(context) {
             'INSERT INTO forum_replies (post_id, user_key, nick, role, reply_to_id, reply_to_nick, content) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING *'
         ).bind(postId, myKey, nick, me.role, replyToId, replyToNick, checked.content).first();
         if (!created) return json({ error: '回复失败，请重试' }, { status: 500 }, context.request);
-        return json({ ok: true, reply: formatReply(created, me, myKey) }, withCookie(), context.request);
+        const avatarRow = await SFS_DB.prepare('SELECT avatar FROM forum_profiles WHERE user_key = ?').bind(myKey).first();
+        return json({ ok: true, reply: formatReply(created, me, myKey, post.user_key === created.user_key, avatarRow ? avatarRow.avatar : '') }, withCookie(), context.request);
     }
 
     if (action === 'delete_reply') {
