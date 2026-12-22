@@ -340,7 +340,7 @@ const wrongLogin = await forumPost(forumCtx(guestReq({ action: 'login', password
 assert.equal(wrongLogin.status, 403);
 const goodLogin = await forumPost(forumCtx(guestReq({ action: 'login', password: 'owner-secret' })));
 assert.equal(goodLogin.status, 200);
-assert.match(cfgHash, /^pbkdf2\$120000\$/, '口令应使用 PBKDF2 加盐哈希保存');
+assert.match(cfgHash, /^pbkdf2\$100000\$/, '口令应使用 PBKDF2 加盐哈希保存');
 const loggedIn = await (await forumGet(forumCtx(makeRequest('/api/forum', { headers: { Cookie: guestCookie } })))).json();
 assert.equal(loggedIn.me.role, 'owner');
 

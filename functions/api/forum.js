@@ -59,7 +59,7 @@ async function sha256(text) {
     return toHex(await crypto.subtle.digest('SHA-256', data));
 }
 
-const PBKDF2_ITERATIONS = 120000;
+const PBKDF2_ITERATIONS = 100000;
 
 async function pbkdf2(password, salt, iterations) {
     const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveBits']);
@@ -82,7 +82,7 @@ async function hashPassword(password, salt) {
 async function verifyOwnerPassword(stored, password) {
     const parts = String(stored || '').split('$');
     if (parts.length === 4 && parts[0] === 'pbkdf2') {
-        const iterations = Math.min(600000, Math.max(10000, Number(parts[1]) || PBKDF2_ITERATIONS));
+        const iterations = Math.min(100000, Math.max(10000, Number(parts[1]) || PBKDF2_ITERATIONS));
         return safeEqualHex(await pbkdf2(password, parts[2], iterations), parts[3]);
     }
     const legacy = String(stored || '').split(':');
