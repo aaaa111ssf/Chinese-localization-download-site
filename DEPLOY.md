@@ -2,6 +2,12 @@
 
 本文档指导你部署主站到 Cloudflare Pages，并初始化 D1 数据库以启用评分 / 下载记录 / 收藏统计 / 评论区 / 交流区功能。
 
+## Windows 本地预览
+
+安装 Node.js 24 和 Wrangler 4 后，在项目根目录运行 ` .\tools\dev-local.cmd`，访问 http://127.0.0.1:8788/#forum 。脚本初始化本地 D1，并启动 Pages Functions 和 KV；数据保存在 `.wrangler/forum-preview`。论坛首次访问自动建表并添加 `0007_forum_browsing.sql` 中的索引。外部图片、网盘和 Waline 评论服务仍依赖网络。
+
+运行 `node --test tests/*.test.mjs tests/*.cjs` 检查接口、下载和蓝图。论坛测试使用 Node 内置 SQLite，建议 Node.js 24。
+
 ## 前置条件
 
 - 已注册 [Cloudflare](https://dash.cloudflare.com) 账号
@@ -135,4 +141,4 @@ npx wrangler pages deploy . --project-name sfszhmod
 - 账号安全：密码 PBKDF2 10 万次加盐哈希，会话 token 只存哈希；注册每 IP 每小时 8 次、登录每 IP 10 分钟 15 次限流。
 - 站主/管理员迁移：原有浏览器有站主或管理员身份时，直接在该浏览器注册账号会自动把身份和头像带到新账号并清掉旧浏览器身份；换设备则先登录账号，再到「站主设置」输入口令或兑换邀请码绑定管理身份。老游客帖子仍保留原身份显示。
 - 点赞与分享：帖子和回复都可点赞（按浏览器身份切换，同一个人再点取消），帖子底部有分享按钮（复制带 `?post=ID#forum` 的链接，打开后自动定位并高亮该帖）。数据表 `forum_likes`（`migrations/0005_forum_likes.sql`，接口首次访问自动建表）；点赞接口每 IP 每分钟最多 30 次。
-- 资源版本已更新到 `20261221-2`，`sw.js` 缓存版本 `sfs-v24-20261221`，并跳过 `/waline-proxy/` 缓存。
+- 论坛列表每页 12 个主题，预览最近 3 条回复。支持搜索内容、昵称及引用模组标识，筛选我的帖子、我参与的和待回复。`?post=ID#forum` 可直达单帖，回复每页 20 条；`&reply=回复ID` 可定位引用的楼层。

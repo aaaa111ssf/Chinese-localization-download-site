@@ -1,5 +1,5 @@
 // 交流区接口：发帖、引用模组、置顶/删除、站主与管理员权限
-// GET  /api/forum        -> { posts, me, notice, hasOwner }
+// GET  /api/forum?page=&q=&scope=&sort= 或 ?post=&replyPage=&reply=
 // POST /api/forum { action, ... }
 import { consumeMinInterval, consumeRateLimit, ensureUserCookie, getUserKey, isSameOriginWrite, json } from '../_lib.js';
 
@@ -8,6 +8,9 @@ const MAX_AVATAR_BODY_BYTES = 100000;
 const USER_MAX_LENGTH = 300;
 const STAFF_MAX_LENGTH = 500;
 const MAX_PINNED = 3;
+const TOPICS_PER_PAGE = 12;
+const REPLIES_PER_PAGE = 20;
+const PREVIEW_REPLIES = 3;
 const ROLE_LABELS = { owner: '站主', admin: '管理员', user: '游客' };
 
 const SCHEMA_STATEMENTS = [
@@ -34,6 +37,7 @@ const SCHEMA_STATEMENTS = [
       content TEXT NOT NULL, created_at TEXT DEFAULT (datetime('now'))
     )`,
     'CREATE INDEX IF NOT EXISTS idx_forum_replies_post ON forum_replies(post_id, id)',
+    'CREATE INDEX IF NOT EXISTS idx_forum_replies_author ON forum_replies(user_key, post_id)',
     `CREATE TABLE IF NOT EXISTS forum_profiles (
       user_key TEXT PRIMARY KEY, avatar TEXT NOT NULL DEFAULT '',
       updated_at TEXT DEFAULT (datetime('now'))
@@ -295,8 +299,91 @@ async function upsertRole(db, userKey, role, nick) {
     ).bind(userKey, role, nick || '').run();
 }
 
-function getRequestKey(request, cookie) {
-    return getUserKey(request, cookie || '');
+// 查询片段只使用固定的表别名。头像和点赞信息仅查询当前页涉及的行。
+function displayColumns(alias, type) {
+    return `${alias}.*,
+        (SELECT avatar FROM forum_profiles WHERE user_key = ${alias}.user_key) AS avatar,
+        (SELECT COUNT(*) FROM forum_likes WHERE target_type = '${type}' AND target_id = ${alias}.id) AS likes,
+        EXISTS(SELECT 1 FROM forum_likes WHERE target_type = '${type}' AND target_id = ${alias}.id AND user_key = ?) AS liked`;
+}
+
+function topicFilter(params, meKey) {
+    const conditions = [];
+    const values = [];
+    const search = (params.get('q') || '').trim();
+    const matchReply = '(instr(lower(r.content), lower(?)) OR instr(lower(r.nick), lower(?)))';
+    if (search) {
+        conditions.push(`(instr(lower(p.content), lower(?)) OR instr(lower(p.nick), lower(?))
+            OR instr(lower(p.mod_ref), lower(?)) OR EXISTS(
+                SELECT 1 FROM forum_replies r WHERE r.post_id = p.id AND ${matchReply}))`);
+        values.push(search, search, search, search, search);
+    }
+    switch (params.get('scope')) {
+        case 'mine':
+            conditions.push('p.user_key = ?');
+            values.push(meKey);
+            break;
+        case 'joined':
+            conditions.push('(p.user_key = ? OR EXISTS(SELECT 1 FROM forum_replies r WHERE r.user_key = ? AND r.post_id = p.id))');
+            values.push(meKey, meKey);
+            break;
+        case 'unanswered':
+            conditions.push('NOT EXISTS(SELECT 1 FROM forum_replies r WHERE r.post_id = p.id)');
+            break;
+    }
+    return {
+        where: conditions.length ? 'WHERE ' + conditions.join(' AND ') : '', values,
+        match: search ? `(SELECT r.id FROM forum_replies r WHERE r.post_id = p.id AND ${matchReply} ORDER BY r.id DESC LIMIT 1)` : 'NULL',
+        matchValues: search ? [search, search] : []
+    };
+}
+
+function pageNumber(input, pages) {
+    const value = Number(input);
+    return Number.isSafeInteger(value) && value > 0 ? Math.min(value, Math.max(1, pages)) : 1;
+}
+
+async function readTopics(db, params, meKey, postId) {
+    const filter = postId ? { where: 'WHERE p.id = ?', values: [postId], match: 'NULL', matchValues: [] } : topicFilter(params, meKey);
+    const countReplies = '(SELECT COUNT(*) FROM forum_replies r WHERE r.post_id = p.id)';
+    const totals = await db.prepare(`SELECT COUNT(*) AS topics, COALESCE(SUM(${countReplies}), 0) AS replies
+        FROM forum_posts p ${filter.where}`).bind(...filter.values).first();
+    const pages = Math.ceil(totals.topics / TOPICS_PER_PAGE);
+    const page = postId ? 1 : pageNumber(params.get('page'), pages);
+    const order = params.get('sort') === 'active'
+        ? `COALESCE((SELECT created_at FROM forum_replies r WHERE r.post_id = p.id ORDER BY r.id DESC LIMIT 1), p.created_at) DESC, p.id DESC`
+        : 'p.id DESC';
+    const { results } = await db.prepare(`SELECT ${displayColumns('p', 'post')}, ${countReplies} AS reply_count,
+        ${filter.match} AS match_reply FROM forum_posts p ${filter.where}
+        ORDER BY p.pinned DESC, ${order} LIMIT ? OFFSET ?`)
+        .bind(meKey, ...filter.matchValues, ...filter.values, TOPICS_PER_PAGE, (page - 1) * TOPICS_PER_PAGE).all();
+    return { rows: results, pagination: { ...totals, page, pages } };
+}
+
+async function readReplies(db, rows, pagination, meKey, postId, params) {
+    if (!rows.length) return [];
+    const limit = postId ? REPLIES_PER_PAGE : PREVIEW_REPLIES;
+    let offset = 0;
+    if (postId) {
+        // 以最近的回复为第一页，跳转引用时由服务端计算它所在的页。
+        pagination.replyPages = Math.ceil(rows[0].reply_count / limit);
+        pagination.replyPage = pageNumber(params.get('replyPage'), pagination.replyPages);
+        const reply = Number(params.get('reply'));
+        if (Number.isSafeInteger(reply) && reply > 0) {
+            const target = await db.prepare(`SELECT (SELECT COUNT(*) FROM forum_replies WHERE post_id = ? AND id > ?) AS newer
+                FROM forum_replies WHERE post_id = ? AND id = ?`).bind(postId, reply, postId, reply).first();
+            if (target) pagination.replyPage = Math.floor(target.newer / limit) + 1;
+        }
+        offset = (pagination.replyPage - 1) * limit;
+    }
+    // 每个帖子用 (post_id, id) 索引截取固定数量，在一个 D1 batch 内完成。
+    const statement = db.prepare(`SELECT ${displayColumns('r', 'reply')}, parent.content AS quote, parent.nick AS parent_nick
+        FROM forum_replies r LEFT JOIN forum_replies parent ON parent.id = r.reply_to_id AND parent.post_id = r.post_id
+        WHERE r.post_id = ? ORDER BY r.id DESC LIMIT ? OFFSET ?`);
+    const batch = rows.filter(row => row.reply_count).map(row => statement.bind(meKey, row.id, limit, offset));
+    const results = batch.length ? await db.batch(batch) : [];
+    let index = 0;
+    return rows.map(row => row.reply_count ? results[index++] : { results: [] });
 }
 
 async function handleGet(context) {
@@ -306,54 +393,52 @@ async function handleGet(context) {
     const identity = await resolveIdentity(context.request, SFS_DB);
     const meKey = identity.key;
     const me = await readRole(SFS_DB, meKey);
-    const postsResult = await SFS_DB.prepare(
-        'SELECT * FROM forum_posts ORDER BY pinned DESC, id DESC LIMIT 100'
-    ).all();
-    const repliesResult = await SFS_DB.prepare(
-        'SELECT * FROM forum_replies ORDER BY id ASC LIMIT 500'
-    ).all();
-    const ownerByPost = new Map((postsResult.results || []).map(row => [row.id, row.user_key]));
-    const profileResult = await SFS_DB.prepare('SELECT user_key, avatar FROM forum_profiles LIMIT 1000').all();
-    const avatarByUser = new Map((profileResult.results || []).map(row => [row.user_key, row.avatar || '']));
-    const likeResult = await SFS_DB.prepare(
-        'SELECT target_type, target_id, COUNT(*) AS count FROM forum_likes GROUP BY target_type, target_id'
-    ).all();
-    const likeCounts = new Map((likeResult.results || []).map(row => [row.target_type + ':' + row.target_id, Number(row.count) || 0]));
-    const myLikeResult = await SFS_DB.prepare('SELECT target_type, target_id FROM forum_likes WHERE user_key = ?').bind(meKey).all();
-    const myLikes = new Set((myLikeResult.results || []).map(row => row.target_type + ':' + row.target_id));
-    const repliesByPost = new Map();
-    for (const row of (repliesResult.results || [])) {
-        if (!repliesByPost.has(row.post_id)) repliesByPost.set(row.post_id, []);
-        const reply = formatReply(row, me, meKey, ownerByPost.get(row.post_id) === row.user_key, avatarByUser.get(row.user_key));
-        const likeKey = 'reply:' + row.id;
-        reply.likeCount = likeCounts.get(likeKey) || 0;
-        reply.liked = myLikes.has(likeKey);
-        repliesByPost.get(row.post_id).push(reply);
+    const params = new URL(context.request.url).searchParams;
+    const postId = Number(params.get('post'));
+    if ((params.has('post') && (!Number.isSafeInteger(postId) || postId <= 0)) || countChars(params.get('q')) > 60) {
+        return json({ error: '帖子编号无效或搜索词超过 60 字' }, { status: 400 }, context.request);
     }
-    const posts = (postsResult.results || []).map(row => {
-        const post = formatPost(row, me, meKey, avatarByUser.get(row.user_key));
-        const likeKey = 'post:' + row.id;
-        post.likeCount = likeCounts.get(likeKey) || 0;
-        post.liked = myLikes.has(likeKey);
-        post.replies = repliesByPost.get(row.id) || [];
+    const { rows, pagination } = await readTopics(SFS_DB, params, meKey, postId);
+    const replies = await readReplies(SFS_DB, rows, pagination, meKey, postId, params);
+    const posts = rows.map((row, index) => {
+        const post = formatPost(row, me, meKey, row.avatar);
+        post.likeCount = row.likes;
+        post.liked = Boolean(row.liked);
+        post.replyCount = row.reply_count;
+        post.matchReplyId = row.match_reply || 0;
+        const offset = postId ? (pagination.replyPage - 1) * REPLIES_PER_PAGE : 0;
+        post.replies = replies[index].results.map((item, i) => {
+            const reply = formatReply(item, me, meKey, row.user_key === item.user_key, item.avatar);
+            reply.likeCount = item.likes;
+            reply.liked = Boolean(item.liked);
+            reply.floor = row.reply_count - offset - i;
+            reply.quote = item.quote || '';
+            if (item.parent_nick) reply.replyToNick = item.parent_nick;
+            if (!item.quote) reply.replyToId = 0;
+            return reply;
+        }).reverse();
         return post;
     });
-    const ownerHash = await getConfig(SFS_DB, 'owner_hash');
-    const notice = await getConfig(SFS_DB, 'notice');
+    const [ownerHash, notice, profile] = await Promise.all([
+        getConfig(SFS_DB, 'owner_hash'), getConfig(SFS_DB, 'notice'),
+        SFS_DB.prepare('SELECT avatar FROM forum_profiles WHERE user_key = ?').bind(meKey).first()
+    ]);
+    const headers = { 'Cache-Control': 'no-store' };
+    if (identity.cookie) headers['Set-Cookie'] = identity.cookie;
     return json({
-        posts,
+        posts, pagination,
         me: {
             role: me.role,
             roleLabel: ROLE_LABELS[me.role],
             nick: me.nick,
-            avatar: avatarByUser.get(meKey) || '',
+            avatar: profile?.avatar || '',
             loggedIn: Boolean(identity.account),
             username: identity.account ? identity.account.username : '',
             accountNick: identity.account ? identity.account.nick : ''
         },
         notice,
         hasOwner: Boolean(ownerHash)
-    }, { 'Cache-Control': 'no-store' }, context.request);
+    }, headers, context.request);
 }
 
 async function handlePost(context) {

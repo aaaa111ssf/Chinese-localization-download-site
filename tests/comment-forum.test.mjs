@@ -1,3 +1,4 @@
+import { DatabaseSync } from 'node:sqlite';
 import assert from 'node:assert/strict';
 import { onRequest as walineProxy, validateCommentPayload } from '../functions/waline-proxy/[[path]].js';
 import { onRequestGet as forumGet, onRequestPost as forumPost } from '../functions/api/forum.js';
@@ -96,267 +97,29 @@ assert.equal(okLike.status, 201);
 globalThis.fetch = originalFetch;
 
 /* ---------------- 交流区接口测试 ---------------- */
-function createForumDb() {
-    const state = {
-        posts: [],
-        replies: [],
-        roles: new Map(),
-        invites: new Map(),
-        config: new Map(), profiles: new Map(), likes: [], accounts: [], sessions: new Map(), nextAccountId: 1,
-        nextId: 1,
-        nextReplyId: 1,
-        lastId: 0
-    };
-    const nowText = () => new Date().toISOString().slice(0, 19).replace('T', ' ');
-
-    function normalize(sql) { return sql.replace(/\s+/g, ' ').trim(); }
-
-    function run(sql, params) {
-        const s = normalize(sql);
-        if (/^CREATE /i.test(s)) return {};
-        if (s.startsWith('SELECT role, nick FROM forum_roles')) {
-            const role = state.roles.get(params[0]);
-            return { first: role ? { role: role.role, nick: role.nick } : null };
-        }
-        if (s.startsWith('SELECT value FROM forum_config')) {
-            return { first: state.config.has(params[0]) ? { value: state.config.get(params[0]) } : null };
-        }
-        if (s.startsWith('INSERT INTO forum_config')) {
-            state.config.set(params[0], params[1]);
-            return {};
-        }
-        if (s.startsWith('INSERT INTO forum_roles')) {
-            if (!state.roles.has(params[0])) state.roles.set(params[0], { role: params[1], nick: params[2], created_at: nowText() });
-            else Object.assign(state.roles.get(params[0]), { role: params[1], nick: params[2] });
-            return {};
-        }
-        if (s.startsWith('DELETE FROM forum_roles WHERE user_key')) {
-            state.roles.delete(params[0]);
-            return {};
-        }
-        if (s.startsWith('SELECT * FROM forum_invites WHERE code')) {
-            const inv = state.invites.get(params[0]);
-            return { first: inv && !inv.used_by ? { code: inv.code, role: inv.role } : null };
-        }
-        if (s.startsWith('UPDATE forum_invites SET used_by')) {
-            const inv = state.invites.get(params[1]);
-            if (!inv || inv.used_by) return { first: null };
-            inv.used_by = params[0];
-            inv.expires_at = null;
-            return { first: { code: inv.code } };
-        }
-        if (s.startsWith('INSERT INTO forum_invites')) {
-            state.invites.set(params[0], { code: params[0], role: 'admin', created_by: params[1], used_by: null, expires_at: '2999-01-01 00:00:00' });
-            return {};
-        }
-        if (s.startsWith('SELECT code, expires_at FROM forum_invites')) {
-            const inv = state.invites.get(params[0]);
-            return { first: inv ? { code: inv.code, expires_at: inv.expires_at } : null };
-        }
-        if (s.startsWith('SELECT id FROM forum_posts WHERE user_key = ? AND content = ?')) {
-            const found = state.posts.find(p => p.user_key === params[0] && p.content === params[1] && (Date.now() - p._ts) < 120000);
-            return { first: found ? { id: found.id } : null };
-        }
-        if (s.startsWith('INSERT INTO forum_posts')) {
-            const post = {
-                id: state.nextId++, user_key: params[0], nick: params[1], role: params[2],
-                content: params[3], mod_ref: params[4] || '', pinned: 0, created_at: nowText(), _ts: Date.now()
-            };
-            state.posts.push(post);
-            state.lastId = post.id;
-            // RETURNING * 直接把插入的行返回给接口
-            return { first: Object.assign({}, post) };
-        }
-        if (s.startsWith('SELECT * FROM forum_posts WHERE id = last_insert_rowid()')) {
-            return { first: state.posts.find(p => p.id === state.lastId) || null };
-        }
-        if (s.startsWith('SELECT id FROM forum_accounts WHERE username = ?')) {
-            const name = String(params[0] || '').toLowerCase();
-            const acc = state.accounts.find(a => a.username.toLowerCase() === name);
-            return { first: acc ? { id: acc.id } : null };
-        }
-        if (s.startsWith('INSERT INTO forum_accounts')) {
-            const acc = { id: state.nextAccountId++, username: params[0], nick: params[1], password_hash: params[2] };
-            state.accounts.push(acc);
-            return { first: { id: acc.id, username: acc.username, nick: acc.nick } };
-        }
-        if (s.startsWith('SELECT id, username, nick, password_hash FROM forum_accounts WHERE username = ?')) {
-            const name = String(params[0] || '').toLowerCase();
-            const acc = state.accounts.find(a => a.username.toLowerCase() === name);
-            return { first: acc ? Object.assign({}, acc) : null };
-        }
-        if (s.startsWith('UPDATE forum_accounts SET nick = ? WHERE id = ?')) {
-            const acc = state.accounts.find(a => a.id === params[1]);
-            if (acc) acc.nick = params[0];
-            return {};
-        }
-        if (s.startsWith('SELECT s.account_id, a.username, a.nick FROM forum_sessions s JOIN forum_accounts a')) {
-            const session = state.sessions.get(params[0]);
-            const acc = session ? state.accounts.find(a => a.id === session.account_id) : null;
-            return { first: acc ? { account_id: acc.id, username: acc.username, nick: acc.nick } : null };
-        }
-        if (s.startsWith('INSERT INTO forum_sessions')) {
-            state.sessions.set(params[0], { account_id: params[1], expires_at: '2999-01-01 00:00:00' });
-            return {};
-        }
-        if (s.startsWith('DELETE FROM forum_sessions WHERE expires_at')) return {};
-        if (s.startsWith('DELETE FROM forum_sessions WHERE token_hash = ?')) {
-            state.sessions.delete(params[0]);
-            return {};
-        }
-        if (s.startsWith('UPDATE forum_posts SET nick = ? WHERE user_key = ?')) {
-            state.posts.forEach(p => { if (p.user_key === params[1]) p.nick = params[0]; });
-            return {};
-        }
-        if (s.startsWith('UPDATE forum_replies SET nick = ? WHERE user_key = ?')) {
-            state.replies.forEach(r => { if (r.user_key === params[1]) r.nick = params[0]; });
-            return {};
-        }
-        if (s.startsWith('UPDATE forum_roles SET nick = ? WHERE user_key = ?')) {
-            const role = state.roles.get(params[1]);
-            if (role) role.nick = params[0];
-            return {};
-        }
-        if (s.startsWith('SELECT target_type, target_id, COUNT(*) AS count FROM forum_likes GROUP BY')) {
-            const grouped = new Map();
-            state.likes.forEach(l => { const k = l.target_type + ':' + l.target_id; grouped.set(k, (grouped.get(k) || 0) + 1); });
-            return { all: [...grouped.entries()].map(([k, count]) => { const [target_type, target_id] = k.split(':'); return { target_type, target_id: Number(target_id), count }; }) };
-        }
-        if (s.startsWith('SELECT target_type, target_id FROM forum_likes WHERE user_key = ?')) {
-            return { all: state.likes.filter(l => l.user_key === params[0]).map(l => ({ target_type: l.target_type, target_id: l.target_id })) };
-        }
-        if (s.startsWith('SELECT 1 AS ok FROM forum_likes WHERE target_type = ? AND target_id = ? AND user_key = ?')) {
-            const found = state.likes.find(l => l.target_type === params[0] && l.target_id === params[1] && l.user_key === params[2]);
-            return { first: found ? { ok: 1 } : null };
-        }
-        if (s.startsWith('SELECT COUNT(*) AS count FROM forum_likes WHERE target_type = ? AND target_id = ?')) {
-            return { first: { count: state.likes.filter(l => l.target_type === params[0] && l.target_id === params[1]).length } };
-        }
-        if (s.startsWith('INSERT OR IGNORE INTO forum_likes')) {
-            if (!state.likes.some(l => l.target_type === params[0] && l.target_id === params[1] && l.user_key === params[2])) state.likes.push({ target_type: params[0], target_id: params[1], user_key: params[2] });
-            return {};
-        }
-        if (s.startsWith("DELETE FROM forum_likes WHERE target_type = 'post' AND target_id = ?")) {
-            state.likes = state.likes.filter(l => !(l.target_type === 'post' && l.target_id === params[0]));
-            return {};
-        }
-        if (s.startsWith("DELETE FROM forum_likes WHERE target_type = 'reply' AND target_id IN")) {
-            const ids = new Set(state.replies.filter(r => r.post_id === params[0]).map(r => r.id));
-            state.likes = state.likes.filter(l => !(l.target_type === 'reply' && ids.has(l.target_id)));
-            return {};
-        }
-        if (s.startsWith("DELETE FROM forum_likes WHERE target_type = 'reply' AND target_id = ?")) {
-            state.likes = state.likes.filter(l => !(l.target_type === 'reply' && l.target_id === params[0]));
-            return {};
-        }
-        if (s.startsWith('DELETE FROM forum_likes WHERE target_type = ? AND target_id = ? AND user_key = ?')) {
-            state.likes = state.likes.filter(l => !(l.target_type === params[0] && l.target_id === params[1] && l.user_key === params[2]));
-            return {};
-        }
-        if (s.startsWith('SELECT user_key, avatar FROM forum_profiles LIMIT')) {
-            return { all: [...state.profiles.entries()].map(([user_key, avatar]) => ({ user_key, avatar })) };
-        }
-        if (s.startsWith('SELECT avatar FROM forum_profiles WHERE user_key = ?')) {
-            return { first: state.profiles.has(params[0]) ? { avatar: state.profiles.get(params[0]) } : null };
-        }
-        if (s.startsWith('INSERT INTO forum_profiles')) {
-            state.profiles.set(params[0], params[1]);
-            return {};
-        }
-        if (s.startsWith('DELETE FROM forum_profiles WHERE user_key = ?')) {
-            state.profiles.delete(params[0]);
-            return {};
-        }
-        if (s.startsWith('SELECT * FROM forum_replies ORDER BY id ASC')) {
-            return { all: state.replies.slice().sort((a, b) => a.id - b.id).map(r => Object.assign({}, r)) };
-        }
-        if (s.startsWith('SELECT id, nick FROM forum_replies WHERE id = ? AND post_id = ?')) {
-            const r = state.replies.find(x => x.id === params[0] && x.post_id === params[1]);
-            return { first: r ? { id: r.id, nick: r.nick } : null };
-        }
-        if (s.startsWith('SELECT id FROM forum_replies WHERE user_key = ? AND post_id = ?')) {
-            const found = state.replies.find(r => r.user_key === params[0] && r.post_id === params[1] && r.content === params[2]);
-            return { first: found ? { id: found.id } : null };
-        }
-        if (s.startsWith('INSERT INTO forum_replies')) {
-            const reply = {
-                id: state.nextReplyId++, post_id: params[0], user_key: params[1], nick: params[2],
-                role: params[3], reply_to_id: params[4] || null, reply_to_nick: params[5] || '',
-                content: params[6], created_at: nowText()
-            };
-            state.replies.push(reply);
-            return { first: Object.assign({}, reply) };
-        }
-        if (s.startsWith('SELECT id FROM forum_replies WHERE id = ?')) {
-            const r = state.replies.find(x => x.id === params[0]);
-            return { first: r ? { id: r.id } : null };
-        }
-        if (s.startsWith('SELECT * FROM forum_replies WHERE id = ?')) {
-            const r = state.replies.find(x => x.id === params[0]);
-            return { first: r ? Object.assign({}, r) : null };
-        }
-        if (s.startsWith('DELETE FROM forum_replies WHERE post_id = ?')) {
-            state.replies = state.replies.filter(r => r.post_id !== params[0]);
-            return {};
-        }
-        if (s.startsWith('DELETE FROM forum_replies WHERE id = ?')) {
-            state.replies = state.replies.filter(r => r.id !== params[0]);
-            return {};
-        }
-        if (s.startsWith('SELECT * FROM forum_posts ORDER BY pinned DESC, id DESC')) {
-            const list = state.posts.slice().sort((a, b) => (b.pinned - a.pinned) || (b.id - a.id));
-            return { all: list.map(p => Object.assign({}, p)) };
-        }
-        if (s.startsWith('SELECT id, user_key FROM forum_posts WHERE id = ?')) {
-            const p = state.posts.find(x => x.id === params[0]);
-            return { first: p ? { id: p.id, user_key: p.user_key } : null };
-        }
-        if (s.startsWith('SELECT * FROM forum_posts WHERE id = ?')) {
-            const p = state.posts.find(x => x.id === params[0]);
-            return { first: p ? Object.assign({}, p) : null };
-        }
-        if (s.startsWith('SELECT id FROM forum_posts WHERE id = ?')) {
-            const p = state.posts.find(x => x.id === params[0]);
-            return { first: p ? { id: p.id } : null };
-        }
-        if (s.startsWith('DELETE FROM forum_posts WHERE id = ?')) {
-            state.posts = state.posts.filter(p => p.id !== params[0]);
-            return {};
-        }
-        if (s.startsWith('SELECT COUNT(*) as count FROM forum_posts WHERE pinned = 1')) {
-            return { first: { count: state.posts.filter(p => p.pinned && p.id !== params[0]).length } };
-        }
-        if (s.startsWith('UPDATE forum_posts SET pinned = ? WHERE id = ?')) {
-            const p = state.posts.find(x => x.id === params[1]);
-            if (p) p.pinned = params[0];
-            return {};
-        }
-        if (s.startsWith('SELECT user_key, role, nick, created_at FROM forum_roles')) {
-            return { all: [...state.roles.entries()].map(([user_key, v]) => ({ user_key, role: v.role, nick: v.nick, created_at: v.created_at })) };
-        }
-        if (s.startsWith('SELECT user_key, role FROM forum_roles')) {
-            return { all: [...state.roles.entries()].map(([user_key, v]) => ({ user_key, role: v.role })) };
-        }
-        throw new Error('Unhandled SQL: ' + s);
-    }
-
-    function makeStmt(sql, params = []) {
-        return {
-            bind(...p) { return makeStmt(sql, p); },
-            async first() { return run(sql, params).first ?? null; },
-            async all() { return { results: run(sql, params).all || [] }; },
-            async run() { run(sql, params); return { success: true }; }
-        };
-    }
-
+const sqlite = new DatabaseSync(':memory:');
+function prepare(sql, args = []) {
     return {
-        state,
-        prepare(sql) { return makeStmt(sql); },
-        async batch(stmts) { for (const st of stmts) await st.run(); return []; }
+        bind(...values) { return prepare(sql, values); },
+        first() { return sqlite.prepare(sql).get(...args) ?? null; },
+        all() { return { results: sqlite.prepare(sql).all(...args) }; },
+        run() { return sqlite.prepare(sql).run(...args); }
     };
 }
-
-const db = createForumDb();
+const db = {
+    prepare,
+    batch(statements) {
+        sqlite.exec('BEGIN');
+        try {
+            const results = statements.map(stmt => stmt.all());
+            sqlite.exec('COMMIT');
+            return results;
+        } catch (error) {
+            sqlite.exec('ROLLBACK');
+            throw error;
+        }
+    }
+};
 const kvEmpty = createKv();
 const forumCtx = (request) => ({ request, env: { SFS_DB: db, SFS: kvEmpty } });
 
@@ -370,7 +133,7 @@ const setupResp = await forumPost(forumCtx(makeRequest('/api/forum', {
 })));
 assert.equal(setupResp.status, 200);
 const ownerCookie = setupResp.headers.get('set-cookie').split(';')[0];
-const cfgHash = db.state.config.get('owner_hash');
+const cfgHash = sqlite.prepare("SELECT value FROM forum_config WHERE key = 'owner_hash'").get().value;
 assert.ok(cfgHash && !cfgHash.includes('owner-secret'), '口令必须哈希保存');
 
 // 第二位访客（新 cookie）
@@ -672,7 +435,7 @@ const likeMissing = await forumPost(forumCtx(likeReq({ action: 'like', targetTyp
 assert.equal(likeMissing.status, 404);
 // 删除回复后对应点赞一并清掉
 await forumPost(forumCtx(makeRequest('/api/forum', { method: 'POST', body: { action: 'delete_reply', id: ownerSelfData.reply.id }, headers: { Cookie: ownerCookie } })));
-assert.equal(db.state.likes.some(l => l.target_type === 'reply' && l.target_id === ownerSelfData.reply.id), false, '删回复应清掉它的赞');
+assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM forum_likes WHERE target_type = 'reply' AND target_id = ?").get(ownerSelfData.reply.id).n, 0, '删回复应清掉它的赞');
 
 /* ---------------- 账号系统测试 ---------------- */
 const accountReq = (body, cookie, ip='203.0.113.60') => makeRequest('/api/forum', {
@@ -745,4 +508,36 @@ const emojiPost = await forumPost(forumCtx(accountReq({ action: 'post', nick: '�
 assert.equal(emojiPost.status, 200);
 assert.equal((await emojiPost.json()).post.content, '😂🔥👍');
 
+// 超过旧的 100 个主题和 500 条回复上限，验证跨页查询。
+sqlite.exec(`WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<121)
+    INSERT INTO forum_posts(user_key,nick,content) SELECT 'ck:seed','档案员','样本帖 '||n FROM seq`);
+const oldest = sqlite.prepare("SELECT MIN(id) AS id FROM forum_posts WHERE user_key='ck:seed'").get().id;
+sqlite.prepare(`WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<523)
+    INSERT INTO forum_replies(post_id,user_key,nick,content,created_at)
+    SELECT ?, 'ck:reader','测试员',CASE WHEN n=1 THEN '轨道 50%_Sfs' ELSE '回复 '||n END,'2099-01-01 00:00:00' FROM seq`).run(oldest);
+const firstId = sqlite.prepare('SELECT MIN(id) AS id FROM forum_replies WHERE post_id=?').get(oldest).id;
+sqlite.prepare('UPDATE forum_replies SET reply_to_id=? WHERE id=?').run(firstId, firstId+522);
+async function browse(query) {
+    const res = await forumGet(forumCtx(makeRequest('/api/forum?' + query, { headers: { Cookie: 'sfs_uid=reader' } })));
+    const data = await res.json();
+    assert.equal(res.status, 200, data.error);
+    return data;
+}
+assert.equal((await browse('')).posts.length, 12);
+const active = (await browse('sort=active')).posts[0];
+assert.equal(active.id, oldest);
+assert.equal(active.replyCount, 523);
+assert.equal(active.replies.length, 3);
+assert.equal(active.replies.at(-1).quote, '轨道 50%_Sfs');
+assert.equal((await browse('scope=mine')).posts.length, 0);
+assert.equal((await browse('scope=joined')).pagination.topics, 1);
+assert.equal((await browse('scope=unanswered')).pagination.replies, 0);
+assert.equal((await browse('q=%25_sfs')).posts[0].matchReplyId, firstId);
+assert.equal((await browse('q=样本帖&page=9999')).pagination.page, 11);
+assert.equal((await browse('post=' + oldest)).posts[0].replies.length, 20);
+const jumped = await browse('post=' + oldest + '&reply=' + firstId);
+assert.equal(jumped.pagination.replyPage, 27);
+assert.equal(jumped.posts[0].replies[0].floor, 1);
+assert.equal((await browse('post=99999999')).posts.length, 0);
+sqlite.close();
 console.log('Comment and forum tests passed.');

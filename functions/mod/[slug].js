@@ -29,7 +29,8 @@ export async function onRequestGet(context) {
     let data = [];
     let config = {};
     try {
-        const resp = await fetch(origin + '/data/data.json');
+        const catalog = origin + '/data/data.json';
+        const resp = context.env.ASSETS ? await context.env.ASSETS.fetch(catalog) : await fetch(catalog);
         if (!resp.ok) throw new Error('catalog');
         data = await resp.json();
     } catch (e) {

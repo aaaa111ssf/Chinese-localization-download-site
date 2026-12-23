@@ -284,9 +284,8 @@
                 transform: translate3d(0, 0, 0) scale3d(1, 1, 1);
             }
         }
-        .file-card {
-            opacity: 0;
-            animation: cardEnter 0.4s cubic-bezier(0.22, 1, 0.36, 1) var(--card-enter-delay, 0s) both;
+        .file-card.card-enter {
+            animation: cardEnter 0.42s cubic-bezier(0.22, 1, 0.36, 1) var(--card-enter-delay, 0s) backwards;
         }
 
         /* ---- 图片区 ---- */
@@ -2083,11 +2082,11 @@ img.loaded {
         body.dark-mode .settings-slider-value { color: #888; }
 
         /* ========== 动画关闭模式 ========== */
-        body.no-animations,
-        body.no-animations * {
+        html.motion-off { scroll-behavior: auto; }
+        html.motion-off *, html.motion-off *::before, html.motion-off *::after {
             animation: none !important;
-            transition-duration: 0.01ms !important;
-            animation-delay: 0ms !important;
+            transition: none !important;
+            scroll-behavior: auto !important;
         }
         body.no-animations .header h1 {
             animation: none;
@@ -2415,10 +2414,9 @@ body.dark-mode .credits-role {
         /* ===== 2026-08 UX hardening ===== */
         @media (prefers-reduced-motion: reduce) {
             *, *::before, *::after {
-                animation-duration: 0.01ms !important;
-                animation-iteration-count: 1 !important;
+                animation: none !important;
                 scroll-behavior: auto !important;
-                transition-duration: 0.01ms !important;
+                transition: none !important;
             }
         }
         button, a, input, select, textarea { -webkit-tap-highlight-color: transparent; }
@@ -4287,26 +4285,10 @@ body.dark-mode .sponsor-qr img { border-color: #333; }
 body.dark-mode .sponsor-wall-item { background: #262626; color: #bbb; }
 
 /* ============================================
-   lite 模式：低配机 / 省流量 / 系统开了减少动效
+   lite 模式：减少同时入场的卡片和持续重绘的占位效果
    ============================================ */
-html.lite *,
-html.lite *::before,
-html.lite *::after {
-    animation: none !important;
-    transition: none !important;
-}
-html.lite .file-card { opacity: 1 !important; }
+html.lite .file-card.card-enter { animation-duration: .29s; }
 html.lite .card-image-wrap::before { display: none !important; }
-html.lite .file-card:hover { transform: none !important; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.06) !important; }
-html.lite .category-btn:hover,
-html.lite .card-actions .btn:hover,
-html.lite .nav-item:hover { transform: none !important; }
-html.lite .header h1 {
-    background: none;
-    -webkit-text-fill-color: currentColor;
-    color: #111;
-}
-html.lite body.dark-mode .header h1 { color: #e6e6e6; }
 html.lite .announce-bar { box-shadow: none; }
 html.lite .sponsor-modal-box { box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18); }
 html.lite .file-card { content-visibility: auto; }
@@ -4816,7 +4798,6 @@ body.dark-mode .forum-ref-remove { background: #262a33; border-color: #3d4554; c
 .forum-list { display: flex; flex-direction: column; gap: 12px; }
 .forum-post {
     background: #fff; border: 1px solid #dfe4ed; border-radius: 16px; padding: 14px 16px;
-    animation: forumRise 0.32s cubic-bezier(0.22, 1, 0.36, 1) both;
     transition: border-color 0.25s ease, box-shadow 0.25s ease, transform 0.25s cubic-bezier(0.22, 1, 0.36, 1);
 }
 .forum-post:hover { border-color: #cfd7e4; box-shadow: 0 8px 22px rgba(25, 36, 54, 0.07); transform: translateY(-1px); }
@@ -4950,7 +4931,25 @@ main[data-page="tools"] .creator-page,
 main[data-page="blueprints"] .blueprint-page,
 main[data-page="forum"] .forum-page,
 main[data-page="mods"] .toolbar {
-    animation: pageEnter 0.32s cubic-bezier(0.22, 1, 0.36, 1) both;
+    animation: pageEnter 0.32s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+.header .title-wrap { animation: pageEnter .4s ease-out backwards; }
+.header .nav-item.active svg { animation: navSelect .32s ease-out; }
+@keyframes navSelect {
+    0% { transform: translateY(2px) scale(.85); }
+    55% { transform: translateY(-2px) scale(1.08); }
+    100% { transform: none; }
+}
+.forum-enter .forum-post:where(:nth-child(-n+4)) { animation: forumRise .34s cubic-bezier(.22, 1, .36, 1) backwards; }
+.forum-enter .forum-post:where(:nth-child(2)) { animation-delay: 45ms; }
+.forum-enter .forum-post:where(:nth-child(3)) { animation-delay: 90ms; }
+.forum-enter .forum-post:where(:nth-child(4)) { animation-delay: 135ms; }
+.forum-emoji-panel:not([hidden]) { animation: forumRise .18s ease-out; }
+.forum-like-btn.is-liked svg { animation: likePop .32s ease-out; }
+@keyframes likePop {
+    0% { transform: scale(.8); }
+    45% { transform: scale(1.35) rotate(-8deg); }
+    100% { transform: none; }
 }
 .file-card .card-image-wrap > img { transition: transform 0.5s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.4s ease; }
 .file-card:hover { transform: translateY(-5px); box-shadow: 0 14px 30px rgba(25, 36, 54, 0.12); }
@@ -4973,11 +4972,7 @@ body.no-animations .forum-ghost-btn:hover, body.no-animations .comment-go-forum:
 body.no-animations .card-actions .btn:hover, body.no-animations .detail-btn:hover,
 body.no-animations .forum-submit-btn:hover, body.no-animations .forum-primary-btn:hover,
 body.no-animations .site-tools button:hover, body.no-animations .forum-post:hover,
-html.lite .creator-link:hover, html.lite .about-us-link:hover, html.lite .contact-choices button:hover,
-html.lite .mail-row button:hover, html.lite .forum-manage-btn:hover, html.lite .forum-ref-btn:hover,
-html.lite .forum-ghost-btn:hover, html.lite .comment-go-forum:hover, html.lite .card-actions .btn:hover,
-html.lite .detail-btn:hover, html.lite .forum-submit-btn:hover, html.lite .forum-primary-btn:hover,
-html.lite .site-tools button:hover, html.lite .forum-post:hover { transform: none !important; }
+body.no-animations .file-card:hover .card-image-wrap > img { transform: none !important; }
 
 
 /* 交流区管理面板：移动端输入与弹层适配 */
@@ -5099,6 +5094,42 @@ body.dark-mode .forum-reply-cancel:hover { color: #fff; background: #2d3440; }
 /* ============================================
    交流区论坛化：统计、排序、楼层、楼主、引用
    ============================================ */
+#forumBoard { scroll-margin-top: 18px; outline: none; }
+#forumBoard[aria-busy="true"] .forum-list { opacity: .65; pointer-events: none; }
+.forum-find { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 20px 0 14px; }
+.forum-find-field {
+    display: flex; align-items: center; gap: 9px; flex: 1 1 210px; min-width: 0; height: 42px;
+    padding: 0 12px; border: 1px solid #d7dfea; border-radius: 11px; color: #687589; background: #fff;
+    transition: border-color .18s, box-shadow .18s;
+}
+.forum-find-field:focus-within { border-color: var(--site-accent); box-shadow: 0 0 0 3px var(--site-accent-soft); }
+.forum-find-field input { flex: 1; min-width: 0; border: 0; font: inherit; font-size: .88rem; color: #1c2534; background: transparent; outline: none; }
+.forum-find .forum-ghost-btn { height: 42px; }
+body.dark-mode .forum-find-field { background: #232630; border-color: #424b5e; color: #acbdd5; }
+body.dark-mode .forum-find-field input { color: #f4f6f9; }
+body.dark-mode .forum-find-field input::placeholder { color: #aab5c6; }
+body.dark-mode .forum-find-field:focus-within { border-color: #b7c5d9; }
+.forum-pager { display: flex; justify-content: center; gap: 16px; align-items: center; margin-top: 18px; font-size: .86rem; font-variant-numeric: tabular-nums; }
+.forum-pager button:disabled { opacity: .48; transform: none; cursor: default; }
+.forum-thread-link {
+    margin-left: auto; padding: 6px 4px; font: inherit; font-size: .83rem; font-weight: 600; background: transparent;
+    border: 0; color: #405475; cursor: pointer; transition: transform .2s;
+}
+.forum-thread-link:hover { text-decoration: underline; text-underline-offset: 3px; }
+body.dark-mode .forum-thread-link { color: #c5d5ef; }
+.forum-post-name, .forum-reply-name, .forum-notice, .forum-reply-quote { overflow-wrap: anywhere; }
+.forum-post .forum-post-foot { flex-wrap: wrap; }
+.forum-board-bar .forum-sort-tabs { margin-left: auto; }
+@media (max-width: 520px) {
+    .forum-find { display: grid; grid-template-columns: 1fr auto; }
+    .forum-find-field { grid-column: 1 / -1; }
+    .forum-find select { grid-area: 2 / 1; min-width: 0; }
+    .forum-find button { grid-area: 2 / 2; min-width: 82px; }
+    .forum-find-field input, .forum-page .forum-editor, .forum-page .forum-nick-field input { font-size: 16px; }
+    .forum-page .forum-post { padding: 12px; }
+    .forum-page .forum-post-actions { flex-wrap: wrap; }
+    .forum-board-bar .forum-sort-tabs { margin-left: 0; }
+}
 .forum-board-bar {
     display: flex;
     align-items: center;
@@ -5107,7 +5138,7 @@ body.dark-mode .forum-reply-cancel:hover { color: #fff; background: #2d3440; }
     flex-wrap: wrap;
     margin: 0 0 12px;
 }
-.forum-board-stats { font-size: 0.8rem; color: #7a8598; }
+.forum-board-stats { font-size: 0.83rem; color: #536079; }
 body.dark-mode .forum-board-stats { color: #9aa7bb; }
 .forum-sort-tabs {
     display: inline-flex;
@@ -5174,7 +5205,7 @@ body.dark-mode .forum-reply.is-flash { animation-name: forumFlashDark; }
     0%, 100% { box-shadow: 0 0 0 0 rgba(255, 255, 255, 0); }
     25% { box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.45); }
 }
-body.no-animations .forum-reply.is-flash, html.lite .forum-reply.is-flash { animation: none; }
+.forum-reply.is-flash, .forum-post.is-flash-post { outline: 2px solid #6799df; outline-offset: 2px; }
 @media (max-width: 768px) {
     .forum-board-bar { margin-top: 2px; }
 }
@@ -5249,11 +5280,8 @@ body.dark-mode .forum-like-act.is-liked { color: #ff9db4; }
 body.dark-mode .forum-like-act.is-liked:hover { color: #ffb8c8; background: #3a232b; }
 .forum-post.is-flash-post { animation: forumFlash 1.5s ease; }
 body.no-animations .forum-post.is-flash-post,
-html.lite .forum-post.is-flash-post,
 body.no-animations .forum-like-btn:hover,
-body.no-animations .forum-share-btn:hover,
-html.lite .forum-like-btn:hover,
-html.lite .forum-share-btn:hover { animation: none; transform: none !important; }
+body.no-animations .forum-share-btn:hover { animation: none; transform: none !important; }
 
 /* ============================================
    交流区账号系统：登录注册面板
