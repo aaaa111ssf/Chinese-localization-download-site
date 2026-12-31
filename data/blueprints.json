@@ -1,6 +1,52 @@
 {
   "schemaVersion": 1,
   "blueprints": [
+    {
+      "id": "bp-251",
+      "name": "长征五号（未完工版）",
+      "desc": "长征五号的未完工蓝图，共 14 个部件，包括两枚侧助推器。导入前请先安装长征系列运载火箭模组。",
+      "link": "https://wwaqu.lanzoub.com/iWvQ64ld8e0b",
+      "pwd": 1,
+      "images": [
+        "https://cdn.jsdmirror.com/gh/aaaa111ssf/images@main/251.webp"
+      ],
+      "tags": [
+        "配套蓝图",
+        "未完工"
+      ],
+      "size": "1.0KB",
+      "date": "2026-12-31",
+      "requirements": [
+        {
+          "name": "长征系列运载火箭",
+          "note": "需先下载并安装该模组"
+        }
+      ],
+      "format": "蓝图 ZIP"
+    },
+    {
+      "id": "bp-250",
+      "name": "长征一号（未完工版）",
+      "desc": "长征一号的未完工蓝图，共 8 个部件。导入前请先安装长征系列运载火箭模组。",
+      "link": "https://wwaqu.lanzoub.com/iZYZi4ld8e1c",
+      "pwd": 1,
+      "images": [
+        "https://cdn.jsdmirror.com/gh/aaaa111ssf/images@main/250.webp"
+      ],
+      "tags": [
+        "配套蓝图",
+        "未完工"
+      ],
+      "size": "0.9KB",
+      "date": "2026-12-31",
+      "requirements": [
+        {
+          "name": "长征系列运载火箭",
+          "note": "需先下载并安装该模组"
+        }
+      ],
+      "format": "蓝图 ZIP"
+    },
      {
       "id": "blueprint-20",
       "name": "阿尔忒弥斯计划配套蓝图",

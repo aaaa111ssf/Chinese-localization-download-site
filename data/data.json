@@ -4,6 +4,185 @@
   },
   "files": [
     {
+      "name": "MXSA 涂装包",
+      "desc": "包含 MXSA 标志、国旗、数字、字母和连字符共 19 张贴图，可用于燃料箱、整流罩和锥形部件。",
+      "link": "https://wwaqu.lanzoub.com/iVQgg4ld8rti",
+      "pwd": 1,
+      "images": [
+        "https://testingcf.jsdelivr.net/gh/aaaa111ssf/images@main/259.webp"
+      ],
+      "tags": [
+        "涂装",
+        "字母",
+        "数字",
+        "国旗"
+      ],
+      "size": "194.6KB",
+      "date": "2026-12-31",
+      "requirements": [],
+      "type": "zip",
+      "category": "skin",
+      "version": "v2.0",
+      "author": "我是宇滴",
+      "installType": "textures",
+      "installUrl": "https://alist.nasyt.top/sd/e0eRTo0R",
+      "compat": "未实测"
+    },
+    {
+      "name": "Verity",
+      "desc": "新增 Verity、Lovity、Cruelty 和 Falsity 四个部件，其中包含装饰用的笑脸。",
+      "link": "https://wwaqu.lanzoub.com/iKSwq4ld8daf",
+      "pwd": 1,
+      "images": [
+        "https://testingcf.jsdelivr.net/gh/aaaa111ssf/images@main/258.webp"
+      ],
+      "tags": [
+        "汉化"
+      ],
+      "size": "1.5MB",
+      "date": "2026-12-31",
+      "requirements": [],
+      "type": "zip",
+      "category": "function",
+      "version": "v1.0.1",
+      "author": "bay's",
+      "installType": "parts",
+      "installUrl": "https://alist.nasyt.top/sd/EjEXKIpO",
+      "compat": "未实测"
+    },
+    {
+      "name": "联盟号",
+      "desc": "还原联盟 2.1a 运载火箭和联盟 MS 飞船，部件与像素贴图均由作者手工制作。",
+      "link": "https://wwaqu.lanzoub.com/iOkA04ld8dyj",
+      "pwd": 1,
+      "images": [
+        "https://testingcf.jsdelivr.net/gh/aaaa111ssf/images@main/257.webp"
+      ],
+      "tags": [
+        "汉化"
+      ],
+      "size": "5.9MB",
+      "date": "2026-12-31",
+      "requirements": [],
+      "type": "zip",
+      "category": "function",
+      "version": "v1.0",
+      "author": "Space Tendou Kei",
+      "installType": "parts",
+      "installUrl": "https://alist.nasyt.top/sd/lZZ5p8k0",
+      "compat": "未实测"
+    },
+    {
+      "name": "龙飞船（缺失部分部件）",
+      "desc": "提供 SpaceX 龙飞船的躯干、发动机和护盾等部件。此版本缺失部分部件，站内原版仍保留。",
+      "link": "https://wwaqu.lanzoub.com/isJCZ4ld8dvg",
+      "pwd": 1,
+      "images": [
+        "https://testingcf.jsdelivr.net/gh/aaaa111ssf/images@main/256.webp"
+      ],
+      "tags": [
+        "汉化"
+      ],
+      "size": "2.0MB",
+      "date": "2026-12-31",
+      "requirements": [],
+      "type": "zip",
+      "category": "function",
+      "version": "v1.0",
+      "author": "Skyride Space",
+      "installType": "parts",
+      "installUrl": "https://alist.nasyt.top/sd/PMZgk4kW",
+      "compat": "未实测"
+    },
+    {
+      "name": "新部件模组",
+      "desc": "新增 SE 系列部件、座舱降落伞、隔热罩和迷你探测器。",
+      "link": "https://wwaqu.lanzoub.com/iDAq14ld8dte",
+      "pwd": 1,
+      "images": [
+        "https://testingcf.jsdelivr.net/gh/aaaa111ssf/images@main/255.webp"
+      ],
+      "tags": [
+        "汉化"
+      ],
+      "size": "1.0MB",
+      "date": "2026-12-31",
+      "requirements": [],
+      "type": "zip",
+      "category": "function",
+      "version": "v2.4",
+      "author": "SFSBETTER",
+      "installType": "parts",
+      "installUrl": "https://alist.nasyt.top/sd/3KdTggrY",
+      "compat": "未实测"
+    },
+    {
+      "name": "SFS Crash",
+      "desc": "安装此模组后，游戏会自动崩溃。",
+      "link": "https://wwaqu.lanzoub.com/iSCMG4ld8dsd",
+      "pwd": 1,
+      "images": [
+        "https://testingcf.jsdelivr.net/gh/aaaa111ssf/images@main/254.webp"
+      ],
+      "tags": [
+        "汉化"
+      ],
+      "size": "0.9MB",
+      "date": "2026-12-31",
+      "requirements": [],
+      "type": "zip",
+      "category": "function",
+      "version": "v1.0.0",
+      "author": "A Future star",
+      "installType": "parts",
+      "installUrl": "https://alist.nasyt.top/sd/34uSM8Hc",
+      "compat": "未实测"
+    },
+    {
+      "name": "长征系列运载火箭",
+      "desc": "抢先体验版包含长征五号和长征一号的部件。作者提醒，长征一号仍有较多问题。",
+      "link": "https://wwaqu.lanzoub.com/ild4B4ld8dlg",
+      "pwd": 1,
+      "images": [
+        "https://testingcf.jsdelivr.net/gh/aaaa111ssf/images@main/253.webp"
+      ],
+      "tags": [
+        "汉化"
+      ],
+      "size": "39.9MB",
+      "date": "2026-12-31",
+      "requirements": [],
+      "type": "zip",
+      "category": "function",
+      "version": "Early Access 26/8/16",
+      "author": "TSS XingYi",
+      "installType": "parts",
+      "installUrl": "https://alist.nasyt.top/sd/PtfCu2JS",
+      "compat": "未实测"
+    },
+    {
+      "name": "Yahabusa 的东西（iOS）",
+      "desc": "新增 Xlg 系列发动机，包含煤油液氧、氢氧等多种推进剂的海平面版与真空版。",
+      "link": "https://wwaqu.lanzoub.com/ioRxj4ld8dpa",
+      "pwd": 1,
+      "images": [
+        "https://testingcf.jsdelivr.net/gh/aaaa111ssf/images@main/252.webp"
+      ],
+      "tags": [
+        "汉化"
+      ],
+      "size": "5.2MB",
+      "date": "2026-12-31",
+      "requirements": [],
+      "type": "zip",
+      "category": "function",
+      "version": "v0.2.2",
+      "author": "Yahabusa",
+      "installType": "parts",
+      "installUrl": "https://alist.nasyt.top/sd/3SerXuBR",
+      "compat": "未实测"
+    },
+    {
       "name": "Dah-KSP Parts",
       "desc": "本模组是 Heroix 宇航员模组的一个组件 或者说是一项依赖 它主要添加了一些灵感来自 KSP 的部件 例如钻机 转换器等",
       "link": "https://wwaqu.lanzoub.com/i41Pp4f4am6h",
